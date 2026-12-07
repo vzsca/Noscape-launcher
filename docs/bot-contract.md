@@ -48,6 +48,10 @@ The Core only discovers and controls containers carrying the managed label.
 
 When `release_repository` is configured, the Core reads published GitHub Releases from that exact `vzsca/<repository>` allowlisted repository. Drafts and prereleases are excluded by default. Release tags use SemVer and may be prefixed with `v` (for example `v1.2.3`); the corresponding GHCR image tag omits the prefix (`1.2.3`). Invalid/non-SemVer tags are ignored. This endpoint only discovers metadata; it does not install or update a running bot.
 
-## Installation and updates
+## Installation, updates and rollback
 
-Update and rollback are not implemented yet. The intended update flow is to resolve a trusted release, pull and pin its image digest, preserve named volumes and runtime configuration, replace the container, verify health, and retain the previous deployment for rollback.
+The Core can update to a published stable release from the configured `release_repository`. The update endpoint accepts a release version, not an arbitrary image URL. It reuses the existing runtime environment from Docker inspection (never from the SQLite state database), while allowing new required values to be supplied by the caller.
+
+An automatic update is permitted only when the declared named volumes, container targets and access modes match the currently deployed container. The previous container is stopped and retained; the new container uses the same named volumes. If startup or state persistence fails, the Core removes the candidate and attempts to restart the previous container.
+
+Rollback reactivates the most recent retained container. It does not reverse data migrations or restore a filesystem/database snapshot. Bot maintainers must keep persistent data backward-compatible across versions when they want rollback to remain viable. Application-level health checks are not part of this contract yet; the Core currently verifies that Docker reports the container as running.
