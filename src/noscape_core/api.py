@@ -27,7 +27,7 @@ from noscape_core.docker_runtime import (
     DockerRuntime,
     DockerUnavailable,
 )
-from noscape_core.manifest import BotManifest
+from noscape_core.manifest import BotManifest, ManifestNotInstallable
 from noscape_core.registry import ManifestNotFound, ManifestRegistry, ManifestRegistryError
 from noscape_core.releases import GitHubReleaseClient, ReleaseProviderError
 from noscape_core.schemas import (
@@ -103,6 +103,10 @@ def create_app(
     async def invalid_bot_configuration_handler(_request: Request, exc: InvalidBotConfiguration):
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    @app.exception_handler(ManifestNotInstallable)
+    async def manifest_not_installable_handler(_request: Request, exc: ManifestNotInstallable):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(ManifestNotFound)
     async def manifest_not_found_handler(_request: Request, exc: ManifestNotFound):
         return JSONResponse(status_code=404, content={"detail": f"Bot not found: {exc}"})
@@ -164,6 +168,8 @@ def create_app(
         bot_id: str, payload: BotInstallRequest, request: Request
     ) -> BotInstallResponse:
         manifest = registry(request).get(bot_id)
+        if not manifest.installable:
+            raise ManifestNotInstallable(manifest.availability_note or "Bot release is not available")
         result = deployment_service(request).install(manifest, payload.environment)
         return BotInstallResponse(**result)
 
