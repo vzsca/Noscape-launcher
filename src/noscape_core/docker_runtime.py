@@ -7,9 +7,10 @@ containers on the host.
 
 from __future__ import annotations
 
+from typing import Any
+
 import docker
 from docker.errors import APIError, DockerException, NotFound
-from typing import Any
 
 
 MANAGED_LABEL = "io.noscape.managed"
