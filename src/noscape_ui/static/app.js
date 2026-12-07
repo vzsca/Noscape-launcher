@@ -96,7 +96,7 @@ async function refreshAll({ quiet = false } = {}) {
     if (botsResult.status === "rejected") throw botsResult.reason;
     state.bots = botsResult.value;
     state.containers = containersResult.status === "fulfilled" ? containersResult.value : [];
-    const deployments = await Promise.all(bots.map(async (bot) => {
+    const deployments = await Promise.all(state.bots.map(async (bot) => {
       try {
         return [bot.bot_id, await api(`/api/v1/bots/${encodeURIComponent(bot.bot_id)}/deployment`)];
       } catch (error) {
