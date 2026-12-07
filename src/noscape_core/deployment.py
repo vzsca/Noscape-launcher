@@ -141,7 +141,9 @@ class BotDeploymentService:
         old_container = None
         old_was_stopped = False
         try:
-            old_container = self._get_owned_container(current["container_id"], manifest.bot_id)
+            old_container = self._get_owned_container(
+                current["container_id"], manifest.bot_id, expected=current
+            )
             environment = self._updated_environment(
                 manifest, old_container, supplied_environment or {}
             )
@@ -210,8 +212,12 @@ class BotDeploymentService:
         previous_container = None
         current_was_stopped = False
         try:
-            current_container = self._get_owned_container(current["container_id"], bot_id)
-            previous_container = self._get_owned_container(previous["container_id"], bot_id)
+            current_container = self._get_owned_container(
+                current["container_id"], bot_id, expected=current
+            )
+            previous_container = self._get_owned_container(
+                previous["container_id"], bot_id, expected=previous
+            )
             previous_container.reload()
             if self._status(previous_container) == "running":
                 raise DockerOperationFailed("Previous deployment is unexpectedly running")
@@ -413,7 +419,13 @@ class BotDeploymentService:
         if labels.get(MANAGED_LABEL) != "true" or labels.get(BOT_ID_LABEL) != bot_id:
             raise DockerOperationFailed(f"Named volume is not owned by bot {bot_id}: {name}")
 
-    def _get_owned_container(self, container_id: str, bot_id: str) -> Any:
+    def _get_owned_container(
+        self,
+        container_id: str,
+        bot_id: str,
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> Any:
         try:
             container = self.client.containers.get(container_id)
         except DockerException as exc:
@@ -423,6 +435,15 @@ class BotDeploymentService:
         )
         if labels.get(MANAGED_LABEL) != "true" or labels.get(BOT_ID_LABEL) != bot_id:
             raise DockerOperationFailed("Deployment container ownership validation failed")
+        if expected is not None:
+            expected_labels = {
+                BOT_VERSION_LABEL: expected["version"],
+                IMAGE_DIGEST_LABEL: expected["image_digest"],
+            }
+            if any(labels.get(key) != value for key, value in expected_labels.items()):
+                raise DockerOperationFailed(
+                    "Deployment container metadata does not match the persisted state"
+                )
         return container
 
     @staticmethod

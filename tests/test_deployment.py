@@ -491,3 +491,50 @@ def test_healthcheck_wait_rejects_unhealthy_missing_or_timed_out_container(
 
     with pytest.raises(DockerOperationFailed, match=message):
         BotDeploymentService._wait_for_healthcheck(HealthContainer(), manifest)
+
+
+
+@pytest.mark.parametrize(
+    ("label", "value"),
+    [
+        ("io.noscape.bot-version", "9.9.9"),
+        ("io.noscape.image-digest", "sha256:tampered"),
+    ],
+)
+def test_update_rejects_container_metadata_mismatch_with_persisted_state(
+    tmp_path, label, value
+):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    old.labels[label] = value
+    old.attrs["Config"]["Labels"][label] = value
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    target = make_manifest(version="1.3.0", image="ghcr.io/vzsca/sample-bot:1.3.0")
+
+    with pytest.raises(DockerOperationFailed, match="does not match"):
+        BotDeploymentService(docker, store).update(target)
+
+    assert old.status == "running"
+    assert docker.containers.created is None
+
+
+def test_rollback_rejects_previous_container_metadata_mismatch(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    target = make_manifest(version="1.3.0", image="ghcr.io/vzsca/sample-bot:1.3.0")
+    service = BotDeploymentService(docker, store)
+    service.update(target)
+
+    previous = docker.containers.items["old-container-id"]
+    previous.labels["io.noscape.image-digest"] = "sha256:tampered"
+    previous.attrs["Config"]["Labels"]["io.noscape.image-digest"] = "sha256:tampered"
+
+    with pytest.raises(DockerOperationFailed, match="does not match"):
+        service.rollback("sample-bot")
