@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import docker
 from docker.models.containers import ContainerCollection
@@ -68,6 +69,9 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
     manifest_path = Path(os.environ["NOSCAPE_E2E_MANIFEST"])
 
     manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    volume_suffix = uuid4().hex[:12]
+    for volume in manifest_payload.get("volumes", []):
+        volume["name"] = f"e2e-{volume_suffix}"
     assert manifest_payload["bot_id"] == bot_id
     assert manifest_payload["version"] == initial_version
     assert manifest_payload["image"] == f"ghcr.io/vzsca/{bot_id}:{initial_version}"
@@ -149,7 +153,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
         f"ghcr.io/vzsca/{bot_id}@sha256:"
     )
 
-    volume_name = f"noscape-{bot_id}-data"
+    volume_name = f"noscape-{bot_id}-e2e-{volume_suffix}"
     app_state = DeploymentStore(tmp_path / "state" / "noscape.db")
     runtime = DockerRuntime(client)
     app = create_app(
