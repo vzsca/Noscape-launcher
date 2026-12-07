@@ -78,7 +78,10 @@ def create_app(
 
     @app.exception_handler(BotOperationInProgress)
     async def bot_operation_in_progress_handler(_request: Request, exc: BotOperationInProgress):
-        return JSONResponse(status_code=409, content={"detail": f"Bot operation already in progress: {exc}"})
+        return JSONResponse(
+            status_code=409,
+            content={"detail": f"Bot operation already in progress: {exc}"},
+        )
 
     @app.exception_handler(BotAlreadyInstalled)
     async def bot_already_installed_handler(_request: Request, exc: BotAlreadyInstalled):
