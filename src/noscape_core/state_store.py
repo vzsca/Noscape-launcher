@@ -1,0 +1,135 @@
+"""SQLite persistence for deployment metadata; runtime secrets are never stored."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+class DeploymentStore:
+    """Persist current deployments and an append-only deployment history."""
+
+    def __init__(self, database_path: str | Path) -> None:
+        self.database_path = str(database_path)
+        if self.database_path != ":memory:":
+            Path(self.database_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database_path, timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def _initialize(self) -> None:
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS deployments (
+                    bot_id TEXT PRIMARY KEY,
+                    container_id TEXT NOT NULL,
+                    container_name TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    image TEXT NOT NULL,
+                    image_digest TEXT NOT NULL,
+                    volume_names_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    deployed_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS deployment_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bot_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    container_id TEXT NOT NULL,
+                    container_name TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    image TEXT NOT NULL,
+                    image_digest TEXT NOT NULL,
+                    volume_names_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_deployment_history_bot
+                    ON deployment_history(bot_id, id DESC);
+                """
+            )
+
+    @staticmethod
+    def _timestamp() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _serialize(row: sqlite3.Row | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        result = dict(row)
+        result["volume_names"] = json.loads(result.pop("volume_names_json"))
+        return result
+
+    def record_deployment(
+        self,
+        *,
+        bot_id: str,
+        container_id: str,
+        container_name: str,
+        version: str,
+        image: str,
+        image_digest: str,
+        volume_names: list[str],
+        status: str = "running",
+        action: str = "install",
+    ) -> None:
+        """Atomically update current state and append a non-secret history entry."""
+        timestamp = self._timestamp()
+        volumes_json = json.dumps(sorted(volume_names))
+        values = (
+            container_id, container_name, version, image, image_digest,
+            volumes_json, status, timestamp,
+        )
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT INTO deployments (
+                    bot_id, container_id, container_name, version, image,
+                    image_digest, volume_names_json, status, deployed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(bot_id) DO UPDATE SET
+                    container_id=excluded.container_id,
+                    container_name=excluded.container_name,
+                    version=excluded.version,
+                    image=excluded.image,
+                    image_digest=excluded.image_digest,
+                    volume_names_json=excluded.volume_names_json,
+                    status=excluded.status,
+                    deployed_at=excluded.deployed_at
+                """,
+                (bot_id, *values),
+            )
+            connection.execute(
+                """
+                INSERT INTO deployment_history (
+                    bot_id, action, container_id, container_name, version, image,
+                    image_digest, volume_names_json, status, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (bot_id, action, *values),
+            )
+
+    def get_current(self, bot_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM deployments WHERE bot_id = ?", (bot_id,)
+            ).fetchone()
+        return self._serialize(row)
+
+    def list_history(self, bot_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(limit, 100))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM deployment_history WHERE bot_id = ? ORDER BY id DESC LIMIT ?",
+                (bot_id, bounded_limit),
+            ).fetchall()
+        return [self._serialize(row) for row in rows]  # type: ignore[misc]

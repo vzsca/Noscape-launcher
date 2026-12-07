@@ -9,6 +9,8 @@ from fastapi import FastAPI, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from noscape_core import __version__
+from noscape_core.config import Settings
+from noscape_core.state_store import DeploymentStore
 from noscape_core.deployment import (
     BotAlreadyInstalled,
     BotDeploymentService,
@@ -39,6 +41,7 @@ def create_app(
     registry_factory: Callable[[], ManifestRegistry] = ManifestRegistry,
     deployment_factory: Callable[[DockerRuntime], BotDeploymentService] | None = None,
     release_client_factory: Callable[[], GitHubReleaseClient] = GitHubReleaseClient,
+    state_store_factory: Callable[[], DeploymentStore] | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Noscape Launcher Core",
@@ -48,6 +51,9 @@ def create_app(
     app.state.runtime_factory = runtime_factory
     app.state.registry_factory = registry_factory
     app.state.release_client_factory = release_client_factory
+    app.state.state_store_factory = state_store_factory or (
+        lambda: DeploymentStore(Settings.from_env().state_db)
+    )
 
     def runtime(request: Request) -> DockerRuntime:
         instance = getattr(request.app.state, "runtime", None)
@@ -128,7 +134,9 @@ def create_app(
         service = (
             deployment_factory(runtime(request))
             if deployment_factory is not None
-            else BotDeploymentService(runtime(request)._get_client())
+            else BotDeploymentService(
+                runtime(request)._get_client(), request.app.state.state_store_factory()
+            )
         )
         result = service.install(manifest, payload.environment)
         return BotInstallResponse(**result)

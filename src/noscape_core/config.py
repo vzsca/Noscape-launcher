@@ -11,6 +11,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8765
     log_level: str = "info"
+    state_db: str = "./data/noscape.db"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -27,8 +28,13 @@ class Settings:
                 "NOSCAPE_HOST must be loopback-only until API authentication is implemented"
             )
 
+        state_db = os.getenv("NOSCAPE_STATE_DB", "./data/noscape.db").strip()
+        if not state_db:
+            raise ValueError("NOSCAPE_STATE_DB must not be empty")
+
         return cls(
             host=host,
             port=port,
             log_level=os.getenv("NOSCAPE_LOG_LEVEL", "info").lower(),
+            state_db=state_db,
         )

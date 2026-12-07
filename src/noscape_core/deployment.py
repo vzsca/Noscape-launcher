@@ -30,8 +30,9 @@ class InvalidBotConfiguration(ValueError):
 class BotDeploymentService:
     """Deploys only manifest-approved images and named volumes."""
 
-    def __init__(self, client: Any) -> None:
+    def __init__(self, client: Any, state_store: Any | None = None) -> None:
         self.client = client
+        self.state_store = state_store
 
     def install(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
@@ -109,6 +110,25 @@ class BotDeploymentService:
                 raise DockerOperationFailed(
                     "Bot container was created but failed to start"
                 ) from exc
+
+            if self.state_store is not None:
+                try:
+                    self.state_store.record_deployment(
+                        bot_id=manifest.bot_id,
+                        container_id=container.id,
+                        container_name=container.name,
+                        version=manifest.version,
+                        image=manifest.image,
+                        image_digest=digest,
+                        volume_names=list(volumes),
+                        status="running",
+                        action="install",
+                    )
+                except Exception as exc:
+                    container.remove(force=True)
+                    raise DockerOperationFailed(
+                        "Deployment state could not be saved; the new container was removed"
+                    ) from exc
 
             return {
                 "bot_id": manifest.bot_id,

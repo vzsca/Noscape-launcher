@@ -30,7 +30,9 @@ Only environment variables declared by the manifest are accepted. Required value
 - Refuse a second install for the same bot ID.
 - If the container fails to start, remove that container. Created named volumes are retained for diagnosis/retry.
 
-This is an initial installation slice. Update, rollback, secrets-at-rest encryption, and persistent deployment state are not implemented yet. GitHub Release discovery is available separately when a manifest configures an allowlisted `release_repository`.
+The Core persists current deployment metadata and an append-only deployment history in SQLite (default `./data/noscape.db`, configurable with `NOSCAPE_STATE_DB`). The database contains bot/container identifiers, version, image digest, named volume references and status. Runtime environment values, including secrets, are deliberately excluded. If the state write fails after a container starts, the new container is removed rather than leaving an untracked deployment.
+
+Update and rollback are not implemented yet. GitHub Release discovery is available separately when a manifest configures an allowlisted `release_repository`.
 
 ## API behavior
 

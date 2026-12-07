@@ -204,3 +204,21 @@ def test_install_requires_a_repository_digest():
         )
 
     assert docker.containers.created is None
+
+
+
+def test_install_records_non_secret_deployment_metadata(tmp_path):
+    from noscape_core.state_store import DeploymentStore
+
+    docker = FakeDocker()
+    store = DeploymentStore(tmp_path / "state.db")
+    result = BotDeploymentService(docker, store).install(
+        make_manifest(), {"DISCORD_TOKEN": "secret-value"}
+    )
+
+    current = store.get_current("sample-bot")
+    assert current["container_id"] == result["container_id"]
+    assert current["version"] == "1.2.3"
+    assert current["image_digest"] == "sha256:abc123"
+    assert current["volume_names"] == ["noscape-sample-bot-data"]
+    assert "secret-value" not in str(current)
