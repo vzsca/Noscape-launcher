@@ -36,5 +36,20 @@ jobs:
       - name: Check UI JavaScript syntax
         run: node --check src/noscape_ui/static/app.js
 
+      - name: Build wheel and verify packaged UI
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir dist
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheel = next(Path("dist").glob("*.whl"))
+          with ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+          assert "noscape_ui/static/index.html" in names
+          assert "noscape_ui/static/styles.css" in names
+          assert "noscape_ui/static/app.js" in names
+          PY
+
       - name: Test
         run: pytest -q
