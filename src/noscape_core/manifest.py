@@ -65,6 +65,7 @@ class BotManifest(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     version: str = Field(pattern=_VERSION_PATTERN)
     image: str = Field(min_length=1, max_length=255)
+    release_repository: str | None = Field(default=None, pattern=r"^vzsca/[A-Za-z0-9._-]{1,100}$")
     min_core_version: str = Field(default="0.1.0", pattern=_VERSION_PATTERN)
     environment: list[BotEnvironmentVariable] = Field(default_factory=list)
     volumes: list[BotVolume] = Field(default_factory=list)
