@@ -98,7 +98,9 @@ class BotDeploymentService:
                 container.start()
             except Exception as exc:
                 container.remove(force=True)
-                raise DockerOperationFailed("Bot container was created but failed to start") from exc
+                raise DockerOperationFailed(
+                    "Bot container was created but failed to start"
+                ) from exc
 
             return {
                 "bot_id": manifest.bot_id,
