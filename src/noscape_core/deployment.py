@@ -134,8 +134,10 @@ class BotDeploymentService:
         current = store.get_current(manifest.bot_id)
         if current is None:
             raise BotNotInstalled(manifest.bot_id)
-        if current["version"] == manifest.version:
-            raise DockerOperationFailed("The requested bot version is already installed")
+        if current["version"] == manifest.version and not supplied_environment:
+            raise DockerOperationFailed(
+                "The requested bot version is already installed; provide configuration changes to recreate it"
+            )
 
         candidate = None
         old_container = None
