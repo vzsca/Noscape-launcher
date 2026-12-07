@@ -17,7 +17,12 @@ import docker
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
-from noscape_core.docker_runtime import BOT_ID_LABEL, MANAGED_LABEL, DockerRuntime
+from noscape_core.docker_runtime import (
+    BOT_ID_LABEL,
+    MANAGED_LABEL,
+    DockerOperationFailed,
+    DockerRuntime,
+)
 from noscape_core.registry import ManifestRegistry
 from noscape_core.state_store import DeploymentStore
 
@@ -103,7 +108,16 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
         container = diagnostic_call(
             "container creation", original_container_create
         )(*args, **kwargs)
-        container.start = diagnostic_call("container start", container.start)
+        original_start = container.start
+
+        def start_with_context():
+            try:
+                return original_start()
+            except docker.errors.DockerException as exc:
+                raise DockerOperationFailed(f"container start failed: {exc}") from exc
+
+        container.start = start_with_context
+        container.remove = diagnostic_call("container cleanup", container.remove)
         return container
 
     client.containers.list = diagnostic_call(
