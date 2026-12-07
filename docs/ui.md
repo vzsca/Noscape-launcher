@@ -48,6 +48,6 @@ Secret fields use password inputs and are sent only in the installation request.
 
 - The interface is browser-based, not a native Windows desktop application.
 - The initial manifest versions describe the adapter branches; matching GHCR images must be published before installation can succeed.
-- Update currently retains the environment already configured on the running container. The UI does not yet provide a secret/configuration editor.
+- Installed bots can be reconfigured from the details page. Only entered values are replaced; blank fields keep their current values. The Core recreates the container with the same image and persistent volumes, while retaining the previous container for rollback. Secret values remain in Docker runtime configuration and are never returned by the API or stored in SQLite.
 - Activity is deployment history, not a general audit log or a live Docker event stream.
 - Multi-user access, remote administration and network exposure are intentionally unsupported.
