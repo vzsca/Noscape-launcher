@@ -22,19 +22,15 @@ From the repository root, install the package:
 python -m pip install -e ".[dev]"
 ```
 
-Start the Core in one terminal:
+Start both services with one command:
 
 ```bash
-noscape-core
-```
-
-Start the UI in another terminal:
-
-```bash
-noscape-ui
+noscape-launcher
 ```
 
 Open [http://127.0.0.1:4173](http://127.0.0.1:4173).
+
+For a split deployment, run `noscape-core` and `noscape-ui` in separate terminals.
 
 See [docs/ui.md](docs/ui.md) for UI operation and [docs/deployment.md](docs/deployment.md) for Docker deployment behavior.
 
