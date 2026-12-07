@@ -226,6 +226,7 @@ class StatefulContainer:
     def __init__(self, container_id, name, status, labels, environment, mounts, fail_start=False):
         self.id = container_id
         self.name = name
+        self.image = type("Image", (), {"id": "sha256:existing-image-id"})()
         self.status = status
         self.labels = labels
         self.fail_start = fail_start
@@ -377,6 +378,27 @@ def test_update_retains_old_container_and_rollback_restores_it(tmp_path):
     assert old.status == "running"
     assert docker.containers.created.status == "exited"
     assert store.get_current("sample-bot")["container_id"] == "old-container-id"
+
+
+def test_configuration_update_reuses_installed_image_and_preserves_unchanged_values(tmp_path):
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+
+    updated = BotDeploymentService(docker, store).update(
+        make_manifest(), {"LOG_LEVEL": "DEBUG"}
+    )
+
+    assert updated["version"] == "1.2.3"
+    assert docker.containers.created.kwargs["image"] == "sha256:existing-image-id"
+    assert not hasattr(docker.images, "pulled")
+    assert docker.containers.created.attrs["Config"]["Env"] == [
+        "DISCORD_TOKEN=existing-secret",
+        "LOG_LEVEL=DEBUG",
+    ]
+    assert old.status == "exited"
+    assert docker.containers.created.status == "running"
+    assert store.get_current("sample-bot")["image_digest"] == "sha256:old"
 
 
 def test_update_restores_old_container_if_new_container_fails_to_start(tmp_path):
