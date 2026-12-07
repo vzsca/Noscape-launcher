@@ -1,0 +1,21 @@
+{
+  "manifest_version": 1,
+  "bot_id": "v-bot",
+  "name": "v-bot",
+  "description": "Discord moderation, server management and security bot.",
+  "version": "3.8.2",
+  "image": "ghcr.io/vzsca/v-bot:3.8.2",
+  "release_repository": "vzsca/v-bot",
+  "min_core_version": "0.1.0",
+  "environment": [
+    {"name": "DISCORD_TOKEN", "required": true, "secret": true, "description": "Discord bot token."},
+    {"name": "OWNER_PRINCIPAL_ID", "required": true, "description": "Primary owner Discord user ID."},
+    {"name": "OWNERS_SECONDARY_IDS", "required": false, "default": "", "description": "Comma-separated secondary owner IDs."},
+    {"name": "BOT_PREFIX", "required": false, "default": "v!", "description": "Prefix used for text commands."},
+    {"name": "DANGEROUS_COMMANDS_ENABLED", "required": false, "default": "false", "description": "Sensitive commands are disabled by default."},
+    {"name": "TWITCH_CLIENT_ID", "required": false, "secret": true, "description": "Optional Twitch application client ID."},
+    {"name": "TWITCH_CLIENT_SECRET", "required": false, "secret": true, "description": "Optional Twitch application secret."},
+    {"name": "YOUTUBE_API_KEY", "required": false, "secret": true, "description": "Optional YouTube API key."}
+  ],
+  "volumes": [{"name": "data", "target": "/data"}]
+}

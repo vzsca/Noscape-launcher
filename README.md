@@ -4,15 +4,39 @@ A self-hostable control plane for managing independent Dockerized services and b
 
 ## Project status
 
-**Early development — Core API foundation.** The Docker management, manifest catalogue, installation, update, rollback, deployment history and optional healthcheck workflows are implemented. Bot integrations and the graphical launcher UI are not yet available.
+**Early development — Core API and first local browser UI.** The Core provides a loopback-only FastAPI API for manifest discovery, Docker lifecycle management, installation, release discovery, update, rollback and deployment history. A separate local browser UI now covers the first operational workflows.
 
-## Planned architecture
+## Architecture
 
 - **Core API:** Python 3.12 and FastAPI.
 - **Runtime:** Docker Engine.
-- **UI:** separate frontend, to be implemented after the Core API and bot integration contract are validated.
+- **UI:** separate browser frontend served locally by `noscape-ui`; it communicates through a narrow proxy and does not own Docker logic.
 - **Distribution:** versioned container images published to GitHub Container Registry (GHCR).
-- **Persistence:** explicit configuration and state directories; container data must survive container replacement.
+- **Persistence:** SQLite deployment metadata and named Docker volumes for bot data.
+
+## Quick start
+
+From the repository root, install the package:
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+Start the Core in one terminal:
+
+```bash
+noscape-core
+```
+
+Start the UI in another terminal:
+
+```bash
+noscape-ui
+```
+
+Open [http://127.0.0.1:4173](http://127.0.0.1:4173).
+
+See [docs/ui.md](docs/ui.md) for UI operation and [docs/deployment.md](docs/deployment.md) for Docker deployment behavior.
 
 ## Development principles
 
@@ -20,14 +44,16 @@ A self-hostable control plane for managing independent Dockerized services and b
 2. Managed bots remain independent applications and must run without the launcher.
 3. The Core manages containers through the Docker Engine API; it does not execute bot code itself.
 4. Secrets and runtime data must never be baked into container images.
-5. The Docker socket is a privileged interface. The API binds to loopback by default and must not expose Docker control to an untrusted network.
+5. The Docker socket is a privileged interface. The API and UI bind to loopback by default and must not expose Docker control to an untrusted network.
 6. Updates must preserve persistent data and use immutable image tags or digests.
 
-## Planned milestones
+## Included bot manifests
 
-1. Stabilize the Core API, Docker runtime, deployment metadata integrity and healthcheck workflows.
-2. Adapt v-bot and .exe to the Core contract on separate branches.
-3. Complete the launcher UI and operational workflows.
-4. Add the content bot and publish versioned images/releases.
+The initial catalogue is stored in `manifests/`. These files are copies of the bot adapter manifests and are validated by the Core before they are exposed to the UI. Keep them synchronized with the corresponding bot repositories.
 
-See the project documentation as it is added during development.
+## Project layout
+
+- `src/noscape_core/`: API, Docker adapter, manifest registry and deployment services.
+- `src/noscape_ui/`: local static UI server and frontend assets.
+- `manifests/`: trusted bot deployment contracts.
+- `tests/`: Core unit/integration tests and UI server tests.

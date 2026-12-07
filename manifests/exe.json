@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "bot_id": "exe",
+  "name": ".exe",
+  "description": "Discord scripting bot with an allowlisted scripting language.",
+  "version": "0.1.0",
+  "image": "ghcr.io/vzsca/exe:0.1.0",
+  "release_repository": "vzsca/.exe",
+  "min_core_version": "0.1.0",
+  "environment": [
+    {"name": "DISCORD_TOKEN", "required": true, "secret": true, "description": "Discord bot token."},
+    {"name": "OWNER_ID", "required": true, "description": "Owner Discord user ID."},
+    {"name": "DATABASE_PATH", "required": false, "default": "/data/exe.sqlite3", "description": "SQLite database path on the persistent data volume."},
+    {"name": "SCRIPT_TIMEOUT_SECONDS", "required": false, "default": "300", "description": "Maximum script execution time in seconds."},
+    {"name": "MAX_SCRIPT_ACTIONS", "required": false, "default": "1000", "description": "Maximum actions per script."},
+    {"name": "ENABLE_MEMBERS_INTENT", "required": false, "default": "false", "description": "Enable privileged member intent only when configured in Discord."}
+  ],
+  "volumes": [{"name": "data", "target": "/data"}]
+}
