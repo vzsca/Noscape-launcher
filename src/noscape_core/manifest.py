@@ -54,6 +54,15 @@ class BotVolume(BaseModel):
         return value
 
 
+class BotHealthcheck(BaseModel):
+    """Policy for waiting on the image's Docker HEALTHCHECK after startup."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    startup_timeout_seconds: int = Field(default=60, ge=1, le=600)
+    poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=10.0)
+
+
 class BotManifest(BaseModel):
     """The declarative, security-constrained install contract for one bot."""
 
@@ -69,6 +78,7 @@ class BotManifest(BaseModel):
     min_core_version: str = Field(default="0.1.0", pattern=_VERSION_PATTERN)
     environment: list[BotEnvironmentVariable] = Field(default_factory=list)
     volumes: list[BotVolume] = Field(default_factory=list)
+    healthcheck: BotHealthcheck | None = None
 
     @field_validator("image")
     @classmethod

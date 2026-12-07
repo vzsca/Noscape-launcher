@@ -67,3 +67,25 @@ def test_volume_target_accepts_a_normal_container_path():
     volume = BotVolume(name="data", target="/data")
 
     assert volume.target == "/data"
+
+
+
+def test_manifest_accepts_optional_docker_healthcheck_policy():
+    manifest = BotManifest.model_validate(
+        valid_manifest(
+            healthcheck={
+                "startup_timeout_seconds": 90,
+                "poll_interval_seconds": 1.5,
+            }
+        )
+    )
+
+    assert manifest.healthcheck.startup_timeout_seconds == 90
+    assert manifest.healthcheck.poll_interval_seconds == 1.5
+
+
+def test_manifest_rejects_unreasonable_healthcheck_timeouts():
+    data = valid_manifest(healthcheck={"startup_timeout_seconds": 900})
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)

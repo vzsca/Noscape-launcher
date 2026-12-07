@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
@@ -99,8 +100,11 @@ class BotDeploymentService:
             )
             try:
                 container.start()
+                self._wait_for_healthcheck(container, manifest)
             except Exception as exc:
                 container.remove(force=True)
+                if isinstance(exc, DockerOperationFailed):
+                    raise
                 raise DockerOperationFailed(
                     "Bot container was created but failed to start"
                 ) from exc
@@ -159,6 +163,7 @@ class BotDeploymentService:
                 old_was_stopped = True
 
             candidate.start()
+            self._wait_for_healthcheck(candidate, manifest)
             candidate.reload()
             if self._status(candidate) != "running":
                 raise DockerOperationFailed("Updated bot did not reach running state")
@@ -259,6 +264,42 @@ class BotDeploymentService:
             if isinstance(exc, DockerException):
                 raise DockerOperationFailed("Docker rollback operation failed") from exc
             raise DockerOperationFailed("Rollback failed; current version restored") from exc
+
+    @staticmethod
+    def _wait_for_healthcheck(container: Any, manifest: BotManifest) -> None:
+        """Wait for an image-defined Docker HEALTHCHECK when the manifest requires it."""
+        policy = manifest.healthcheck
+        if policy is None:
+            return
+
+        deadline = time.monotonic() + policy.startup_timeout_seconds
+        while True:
+            container.reload()
+            state = (container.attrs or {}).get("State") or {}
+            health = state.get("Health")
+            if not isinstance(health, dict):
+                raise DockerOperationFailed(
+                    "Bot manifest requires a Docker HEALTHCHECK, but the image has none"
+                )
+
+            status = health.get("Status")
+            if status == "healthy":
+                return
+            if status == "unhealthy":
+                raise DockerOperationFailed(
+                    "Bot failed its Docker HEALTHCHECK during startup"
+                )
+            if status != "starting":
+                raise DockerOperationFailed(
+                    f"Bot reported an unsupported Docker health status: {status!r}"
+                )
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DockerOperationFailed(
+                    "Bot did not become healthy before the startup timeout"
+                )
+            time.sleep(min(policy.poll_interval_seconds, remaining))
 
     def _require_store(self) -> Any:
         if self.state_store is None:

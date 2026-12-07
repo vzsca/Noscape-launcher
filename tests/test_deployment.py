@@ -445,3 +445,49 @@ def test_same_bot_mutations_are_rejected_while_operation_is_active():
     worker.join(timeout=2)
     assert not worker.is_alive()
     assert result == [{"state": "running"}]
+
+
+
+def test_healthcheck_wait_accepts_healthy_container():
+    class HealthyContainer:
+        attrs = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
+
+        def reload(self):
+            return None
+
+    manifest = make_manifest(
+        healthcheck={"startup_timeout_seconds": 5, "poll_interval_seconds": 0.1}
+    )
+    BotDeploymentService._wait_for_healthcheck(HealthyContainer(), manifest)
+
+
+@pytest.mark.parametrize(
+    ("health", "message"),
+    [
+        ({"Status": "unhealthy"}, "failed its Docker HEALTHCHECK"),
+        (None, "image has none"),
+        ({"Status": "starting"}, "did not become healthy"),
+    ],
+)
+def test_healthcheck_wait_rejects_unhealthy_missing_or_timed_out_container(
+    health, message, monkeypatch
+):
+    import noscape_core.deployment as deployment_module
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    class HealthContainer:
+        attrs = {"State": {"Status": "running"}}
+
+        def reload(self):
+            self.attrs["State"]["Health"] = health
+
+    manifest = make_manifest(
+        healthcheck={"startup_timeout_seconds": 1, "poll_interval_seconds": 0.1}
+    )
+    if health == {"Status": "starting"}:
+        ticks = iter([0.0, 0.0, 2.0])
+        monkeypatch.setattr(deployment_module.time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(deployment_module.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(DockerOperationFailed, match=message):
+        BotDeploymentService._wait_for_healthcheck(HealthContainer(), manifest)

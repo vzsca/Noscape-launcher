@@ -40,7 +40,7 @@ The Core persists current deployment metadata and an append-only deployment hist
 - Updates are allowed only when the named volume set, targets and read/write modes remain identical. A volume layout change is refused rather than silently moving or replacing data.
 - The old container is stopped and retained. The candidate starts with the same named volumes. If it fails to start or state cannot be persisted, the candidate is removed and the previous container is restarted.
 - `POST /api/v1/bots/{bot_id}/rollback` reactivates the most recent retained deployment and stops the current one. The displaced container is retained, allowing another rollback.
-- The Core checks Docker's `running` state only. It does not yet execute application-level health checks.
+- By default, the Core checks Docker's `running` state. A manifest may opt into Docker `HEALTHCHECK` gating with `healthcheck.startup_timeout_seconds` and `healthcheck.poll_interval_seconds`; an image without a health check is rejected when this policy is enabled.
 
 Rollback restores the previous container and image, **not a backup of the bot's data**. Bots must use backward-compatible/expand-contract database migrations if rollback is expected. An irreversible data migration may make an older image incompatible with the current volume contents.
 
@@ -63,3 +63,21 @@ These responses contain image digests, versions, container identifiers, volume n
 ## Concurrent operations
 
 Install, update and rollback operations are serialized per bot inside the Core process. A conflicting operation receives HTTP 409 instead of racing another deployment. This is a process-local lock: run a single Uvicorn worker. It is not a distributed lock and does not protect multiple Core processes sharing the same Docker daemon or SQLite database.
+
+
+## Docker health checks
+
+A bot manifest may opt into health gating:
+
+```json
+{
+  "healthcheck": {
+    "startup_timeout_seconds": 90,
+    "poll_interval_seconds": 2
+  }
+}
+```
+
+When configured, the image must contain a Dockerfile `HEALTHCHECK`. The Core waits for Docker's health status to become `healthy` after the container starts. An `unhealthy` result, missing health check, unexpected status, or startup timeout fails the deployment. During an update, the candidate is removed and the previous container is restarted on failure.
+
+This is only as meaningful as the check implemented by the bot image. Bot maintainers should make the check verify actual application readiness (for example, successful initialization and a working Discord connection), not merely that the Python process exists. Rollback currently restores the retained container and verifies it is running; it does not re-run the manifest's health policy.
