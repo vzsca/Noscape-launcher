@@ -29,8 +29,6 @@ noscape-ui = "noscape_ui.server:run"
 [tool.hatch.build.targets.wheel]
 packages = ["src/noscape_core", "src/noscape_ui"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"src/noscape_ui/static" = "noscape_ui/static"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
