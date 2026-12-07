@@ -7,8 +7,14 @@ from typing import Annotated
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
+from fastapi import status
 
 from noscape_core import __version__
+from noscape_core.deployment import (
+    BotAlreadyInstalled,
+    BotDeploymentService,
+    InvalidBotConfiguration,
+)
 from noscape_core.docker_runtime import (
     ContainerNotFound,
     ContainerNotManaged,
@@ -21,6 +27,8 @@ from noscape_core.registry import ManifestNotFound, ManifestRegistry, ManifestRe
 from noscape_core.schemas import (
     ContainerActionResponse,
     ContainerLogsResponse,
+    BotInstallRequest,
+    BotInstallResponse,
     ContainerSummary,
     HealthResponse,
 )
@@ -51,6 +59,14 @@ def create_app(
             instance = request.app.state.registry_factory()
             request.app.state.registry = instance
         return instance
+
+    @app.exception_handler(BotAlreadyInstalled)
+    async def bot_already_installed_handler(_request: Request, exc: BotAlreadyInstalled):
+        return JSONResponse(status_code=409, content={"detail": f"Bot already installed: {exc}"})
+
+    @app.exception_handler(InvalidBotConfiguration)
+    async def invalid_bot_configuration_handler(_request: Request, exc: InvalidBotConfiguration):
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     @app.exception_handler(ManifestNotFound)
     async def manifest_not_found_handler(_request: Request, exc: ManifestNotFound):
@@ -91,6 +107,21 @@ def create_app(
     @app.get("/api/v1/bots", response_model=list[BotManifest], tags=["bots"])
     def list_bots(request: Request) -> list[BotManifest]:
         return registry(request).list()
+
+    @app.post(
+        "/api/v1/bots/{bot_id}/install",
+        response_model=BotInstallResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["bots"],
+    )
+    def install_bot(
+        bot_id: str, payload: BotInstallRequest, request: Request
+    ) -> BotInstallResponse:
+        manifest = registry(request).get(bot_id)
+        result = BotDeploymentService(runtime(request)._get_client()).install(
+            manifest, payload.environment
+        )
+        return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}", response_model=BotManifest, tags=["bots"])
     def get_bot(bot_id: str, request: Request) -> BotManifest:

@@ -112,7 +112,6 @@ def test_install_rejects_missing_required_secret_before_docker_calls():
     with pytest.raises(InvalidBotConfiguration, match="DISCORD_TOKEN"):
         BotDeploymentService(docker).install(make_manifest())
 
-    assert docker.images.pulled if hasattr(docker.images, "pulled") else True
     assert docker.containers.created is None
 
 
@@ -139,11 +138,68 @@ def test_install_does_not_leave_a_failed_container_running():
     def fail_start():
         raise RuntimeError("start failed")
 
-    docker.containers.create = lambda **_kwargs: type(
-        "FailedContainer", (), {"id": "id", "name": "name", "start": fail_start, "remove": lambda self, force=False: setattr(self, "removed", force)}
-    )()
+    class FailedContainer:
+        id = "id"
+        name = "name"
+        removed = False
 
-    with pytest.raises(Exception):
+        def start(self):
+            fail_start()
+
+        def remove(self, force=False):
+            self.removed = force
+
+    failed = FailedContainer()
+    docker.containers.create = lambda **_kwargs: failed
+
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    with pytest.raises(DockerOperationFailed):
         BotDeploymentService(docker).install(
             make_manifest(), {"DISCORD_TOKEN": "secret"}
         )
+    assert failed.removed
+
+
+class FakeDeploymentService:
+    def __init__(self, _client):
+        pass
+
+    def install(self, manifest, environment):
+        return {
+            "bot_id": manifest.bot_id,
+            "container_id": "container-id",
+            "name": "noscape-sample-bot",
+            "version": manifest.version,
+            "image_digest": "sha256:abc123",
+            "state": "running",
+        }
+
+
+def test_install_bot_endpoint(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "environment": [{"name": "DISCORD_TOKEN", "secret": True}],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+    )
+    from noscape_core import api as api_module
+
+    original = api_module.BotDeploymentService
+    api_module.BotDeploymentService = FakeDeploymentService
+    try:
+        response = TestClient(app).post(
+            "/api/v1/bots/sample-bot/install",
+            json={"environment": {"DISCORD_TOKEN": "secret"}},
+        )
+    finally:
+        api_module.BotDeploymentService = original
+
+    assert response.status_code == 201
+    assert response.json()["image_digest"] == "sha256:abc123"

@@ -96,7 +96,7 @@ class BotDeploymentService:
             )
             try:
                 container.start()
-            except (APIError, DockerException) as exc:
+            except Exception as exc:
                 container.remove(force=True)
                 raise DockerOperationFailed("Bot container was created but failed to start") from exc
 
