@@ -1,0 +1,32 @@
+{
+  "manifest_version": 1,
+  "bot_id": "noscape-bot-3",
+  "name": "Noscape Bot 3",
+  "description": "Discord announcements for Twitch live streams and new YouTube uploads.",
+  "version": "0.1.0",
+  "image": "ghcr.io/vzsca/noscape-bot-3:0.1.0",
+  "release_repository": "vzsca/noscape-bot-3",
+  "min_core_version": "0.1.0",
+  "installable": false,
+  "availability_note": "The first stable container release has not been published yet. Installation will unlock when GHCR image 0.1.0 is available.",
+  "environment": [
+    {
+      "name": "DISCORD_TOKEN",
+      "required": true,
+      "secret": true,
+      "description": "Discord bot token."
+    },
+    {
+      "name": "BOT_PREFIX",
+      "required": false,
+      "default": "n!",
+      "description": "Prefix used for text commands."
+    }
+  ],
+  "volumes": [
+    {
+      "name": "data",
+      "target": "/data"
+    }
+  ]
+}
