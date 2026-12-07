@@ -75,6 +75,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
     original_inspect_image = client.api.inspect_image
     original_volume_create = client.volumes.create
     original_container_create = client.containers.create
+    original_container_list = client.containers.list
 
     def diagnostic_call(label, function):
         def wrapped(*args, **kwargs):
@@ -104,6 +105,10 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
         )(*args, **kwargs)
         container.start = diagnostic_call("container start", container.start)
         return container
+
+    client.containers.list = diagnostic_call(
+        "container listing", original_container_list
+    )
 
     client.images.pull = pull_local
     client.api.inspect_image = inspect_local_image
