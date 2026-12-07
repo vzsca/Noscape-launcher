@@ -143,6 +143,59 @@ def test_install_bot_endpoint(tmp_path):
     assert response.json()["image_digest"] == "sha256:abc123"
 
 
+class FakeConfigurationDeploymentService(FakeDeploymentService):
+    def update(self, manifest, environment):
+        assert environment == {"OWNER_ID": "new-owner", "DISCORD_TOKEN": "replacement-secret"}
+        return self._result(manifest.bot_id, manifest.version)
+
+
+def test_update_bot_configuration_recreates_deployment_without_returning_secrets(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "environment": [
+            {"name": "DISCORD_TOKEN", "required": True, "secret": True},
+            {"name": "OWNER_ID", "required": True},
+        ],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeConfigurationDeploymentService(runtime),
+    )
+
+    response = TestClient(app).post(
+        "/api/v1/bots/sample-bot/configuration",
+        json={"environment": {"OWNER_ID": "new-owner", "DISCORD_TOKEN": "replacement-secret"}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["version"] == "1.2.3"
+    assert "replacement-secret" not in response.text
+
+
+def test_update_bot_configuration_rejects_empty_changes(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    client = TestClient(create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+    ))
+
+    response = client.post("/api/v1/bots/sample-bot/configuration", json={"environment": {}})
+
+    assert response.status_code == 422
+
+
 class FakeReleaseClient:
     def list_releases(self, repository, *, include_prereleases=False):
         assert repository == "vzsca/sample-bot"
