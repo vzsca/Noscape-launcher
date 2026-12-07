@@ -80,7 +80,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
 
     client = docker.from_env(timeout=20)
     client.ping()
-    original_inspect_image = client.api.inspect_image
+    original_inspect_image = docker.APIClient.inspect_image
     original_image_pull = ImageCollection.pull
     original_volume_create = VolumeCollection.create
     original_container_create = ContainerCollection.create
@@ -137,7 +137,15 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
     VolumeCollection.create = create_volume
     ContainerCollection.list = list_containers
     ContainerCollection.create = create_container
-    client.api.inspect_image = inspect_local_image
+    docker.APIClient.inspect_image = inspect_local_image
+
+    local_image = client.images.get(
+        f"ghcr.io/vzsca/{bot_id}:{initial_version}"
+    )
+    local_inspection = client.api.inspect_image(local_image.id)
+    assert local_inspection["RepoDigests"][0].startswith(
+        f"ghcr.io/vzsca/{bot_id}@sha256:"
+    )
 
     volume_name = f"noscape-{bot_id}-data"
     app_state = DeploymentStore(tmp_path / "state" / "noscape.db")
@@ -277,6 +285,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
             client.volumes.get(volume_name).remove(force=True)
         except docker.errors.NotFound:
             pass
+        docker.APIClient.inspect_image = original_inspect_image
         ImageCollection.pull = original_image_pull
         VolumeCollection.create = original_volume_create
         ContainerCollection.list = original_container_list
