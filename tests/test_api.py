@@ -98,11 +98,22 @@ class FakeDeploymentService:
 
     def install(self, manifest, environment):
         assert environment == {"DISCORD_TOKEN": "secret"}
+        return self._result(manifest.bot_id, manifest.version)
+
+    def update(self, manifest, environment):
+        assert environment == {}
+        return self._result(manifest.bot_id, manifest.version)
+
+    def rollback(self, bot_id):
+        return self._result(bot_id, "1.2.3")
+
+    @staticmethod
+    def _result(bot_id, version):
         return {
-            "bot_id": manifest.bot_id,
+            "bot_id": bot_id,
             "container_id": "container-id",
             "name": "noscape-sample-bot",
-            "version": manifest.version,
+            "version": version,
             "image_digest": "sha256:abc123",
             "state": "running",
         }
@@ -182,3 +193,49 @@ def test_list_bot_releases_requires_repository_configuration(tmp_path):
     response = client.get("/api/v1/bots/sample-bot/releases")
 
     assert response.status_code == 409
+
+
+
+def test_update_endpoint_only_accepts_published_release(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "release_repository": "vzsca/sample-bot",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+        release_client_factory=FakeReleaseClient,
+    )
+    client = TestClient(app)
+
+    success = client.post("/api/v1/bots/sample-bot/update", json={"version": "1.3.0"})
+    unknown = client.post("/api/v1/bots/sample-bot/update", json={"version": "9.9.9"})
+
+    assert success.status_code == 200
+    assert success.json()["version"] == "1.3.0"
+    assert unknown.status_code == 404
+
+
+def test_rollback_endpoint_calls_deployment_service(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+    )
+
+    response = TestClient(app).post("/api/v1/bots/sample-bot/rollback")
+
+    assert response.status_code == 200
+    assert response.json()["version"] == "1.2.3"
