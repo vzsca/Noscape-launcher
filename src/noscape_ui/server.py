@@ -17,7 +17,8 @@ _MAX_BODY_BYTES = 1_048_576
 
 
 def _core_url() -> str:
-    value = os.getenv("NOSCAPE_CORE_URL", "http://127.0.0.1:8765").strip().rstrip("/")
+    default_port = Settings.from_env().port
+    value = os.getenv("NOSCAPE_CORE_URL", f"http://127.0.0.1:{default_port}").strip().rstrip("/")
     parsed = urlsplit(value)
     if (
         parsed.scheme != "http"
