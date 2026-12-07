@@ -83,16 +83,19 @@ function miniBotRow(bot) {
 
 async function refreshAll({ quiet = false } = {}) {
   const button = $("#refresh-button");
+  let coreReachable = false;
   button.classList.add("loading");
   try {
     const health = await api("/api/v1/health");
+    coreReachable = true;
     setCoreStatus(health);
-    const [bots, containers] = await Promise.all([
+    const [botsResult, containersResult] = await Promise.allSettled([
       api("/api/v1/bots"),
       api("/api/v1/containers"),
     ]);
-    state.bots = bots;
-    state.containers = containers;
+    if (botsResult.status === "rejected") throw botsResult.reason;
+    state.bots = botsResult.value;
+    state.containers = containersResult.status === "fulfilled" ? containersResult.value : [];
     const deployments = await Promise.all(bots.map(async (bot) => {
       try {
         return [bot.bot_id, await api(`/api/v1/bots/${encodeURIComponent(bot.bot_id)}/deployment`)];
@@ -108,10 +111,12 @@ async function refreshAll({ quiet = false } = {}) {
     if (state.view === "bot-detail" && state.selectedBot) renderBotDetail(state.selectedBot);
     if (!quiet) toast("Launcher data refreshed.");
   } catch (error) {
-    setCoreStatus(null);
+    if (!coreReachable) {
+      setCoreStatus(null);
+      $("#overview-containers").innerHTML = '<div class="empty-state">Core unavailable. Start Noscape Core and refresh.</div>';
+      $("#overview-bots").innerHTML = '<div class="empty-state">Catalogue unavailable.</div>';
+    }
     if (!quiet) toast(error.message, "error");
-    $("#overview-containers").innerHTML = '<div class="empty-state">Core unavailable. Start Noscape Core and refresh.</div>';
-    $("#overview-bots").innerHTML = '<div class="empty-state">Catalogue unavailable.</div>';
   } finally {
     button.classList.remove("loading");
   }
@@ -165,7 +170,7 @@ function openInstall(botId) {
     const type = variable.secret ? "password" : "text";
     const required = variable.required ? "required" : "";
     const defaultValue = variable.secret ? "" : (variable.default || "");
-    return `<label class="form-field"><span class="field-label"><span>${esc(variable.name)} ${variable.required ? '<span style="color:var(--red)">*</span>' : ""}</span><small>${variable.secret ? "SECRET" : variable.required ? "REQUIRED" : "OPTIONAL"}</small></span><input class="field-input" name="${esc(variable.name)}" type="${type}" value="${esc(defaultValue)}" ${required} autocomplete="off" placeholder="${variable.secret ? "Enter secret value" : variable.default ? "Default: " + esc(variable.default) : "Optional"}"><span class="field-help">${esc(variable.description || "")}</span></label>`;
+    return `<label class="form-field"><span class="field-label"><span>${esc(variable.name)} ${variable.required ? '<span class="required-star">*</span>' : ""}</span><small>${variable.secret ? "SECRET" : variable.required ? "REQUIRED" : "OPTIONAL"}</small></span><input class="field-input" name="${esc(variable.name)}" type="${type}" value="${esc(defaultValue)}" ${required} autocomplete="off" placeholder="${variable.secret ? "Enter secret value" : variable.default ? "Default: " + esc(variable.default) : "Optional"}"><span class="field-help">${esc(variable.description || "")}</span></label>`;
   }).join("") || '<p class="field-help">This bot has no runtime configuration values.</p>';
   $("#install-form").dataset.botId = botId;
   $("#install-dialog").showModal();
@@ -218,7 +223,7 @@ async function renderBotDetail(bot) {
   $("#detail-status").className = `status-pill ${runtimeState === "running" ? "status-running" : deployment ? "status-stopped" : "status-neutral"}`;
   $("#detail-status").textContent = deployment ? runtimeState : "Not installed";
   if (!deployment) {
-    $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">This bot is available in the local catalogue but has not been installed.</p><div class="detail-actions" style="margin-top:16px"><button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button></div></section></div>`;
+    $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">This bot is available in the local catalogue but has not been installed.</p><div class="detail-actions spaced"><button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button></div></section></div>`;
     return;
   }
   $("#detail-content").innerHTML = `<div class="detail-column">
@@ -234,7 +239,7 @@ async function renderBotDetail(bot) {
   </div>
   <div class="detail-column">
     <section class="detail-card"><h3>Releases</h3><p class="field-help">Select a published stable release to update this bot.</p><div id="release-area"><div class="empty-state">Loading releases…</div></div></section>
-    <section class="detail-card"><h3>Rollback</h3><p class="field-help">Restore the previously retained container. This does not restore a backup of bot data.</p><div class="detail-actions" style="margin-top:13px"><button class="button button-secondary" data-confirm="rollback" data-bot="${esc(bot.bot_id)}">Rollback to previous version</button></div></section>
+    <section class="detail-card"><h3>Rollback</h3><p class="field-help">Restore the previously retained container. This does not restore a backup of bot data.</p><div class="detail-actions spaced"><button class="button button-secondary" data-confirm="rollback" data-bot="${esc(bot.bot_id)}">Rollback to previous version</button></div></section>
   </div>`;
   loadDetailHistory(bot.bot_id);
   loadReleases(bot.bot_id, deployment.version);
