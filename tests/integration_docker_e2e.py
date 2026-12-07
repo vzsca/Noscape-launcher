@@ -14,6 +14,9 @@ import os
 from pathlib import Path
 
 import docker
+from docker.models.containers import ContainerCollection
+from docker.models.images import ImageCollection
+from docker.models.volumes import VolumeCollection
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
@@ -78,56 +81,63 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
     client = docker.from_env(timeout=20)
     client.ping()
     original_inspect_image = client.api.inspect_image
-    original_volume_create = client.volumes.create
-    original_container_create = client.containers.create
-    original_container_list = client.containers.list
+    original_image_pull = ImageCollection.pull
+    original_volume_create = VolumeCollection.create
+    original_container_create = ContainerCollection.create
+    original_container_list = ContainerCollection.list
 
     def diagnostic_call(label, function):
         def wrapped(*args, **kwargs):
             try:
                 return function(*args, **kwargs)
             except docker.errors.DockerException as exc:
-                raise RuntimeError(f"{label} failed: {exc}") from exc
+                raise RuntimeError(f"${label} failed: {exc}") from exc
 
         return wrapped
 
-    def pull_local(reference: str, *args, **kwargs):
+    def pull_local(collection, reference: str, *args, **kwargs):
         # The workflow has already built and tagged this image locally.
-        return diagnostic_call("local image lookup", client.images.get)(reference)
+        return diagnostic_call("local image lookup", collection.get)(reference)
 
     def inspect_local_image(image_id: str):
         details = diagnostic_call("image inspection", original_inspect_image)(image_id)
         digest = hashlib.sha256(image_id.encode("utf-8")).hexdigest()
-        details["RepoDigests"] = [f"ghcr.io/vzsca/{bot_id}@sha256:{digest}"]
+        details["RepoDigests"] = [f"ghcr.io/vzsca/${bot_id}@sha256:{digest}"]
         return details
 
-    def create_volume(*args, **kwargs):
-        return diagnostic_call("volume creation", original_volume_create)(*args, **kwargs)
+    def create_volume(collection, *args, **kwargs):
+        return diagnostic_call(
+            "volume creation", original_volume_create
+        )(collection, *args, **kwargs)
 
-    def create_container(*args, **kwargs):
+    def list_containers(collection, *args, **kwargs):
+        return diagnostic_call(
+            "container listing", original_container_list
+        )(collection, *args, **kwargs)
+
+    def create_container(collection, *args, **kwargs):
         container = diagnostic_call(
             "container creation", original_container_create
-        )(*args, **kwargs)
+        )(collection, *args, **kwargs)
         original_start = container.start
 
         def start_with_context():
             try:
                 return original_start()
             except docker.errors.DockerException as exc:
-                raise DockerOperationFailed(f"container start failed: {exc}") from exc
+                raise DockerOperationFailed(
+                    f"container start failed: {exc}"
+                ) from exc
 
         container.start = start_with_context
         container.remove = diagnostic_call("container cleanup", container.remove)
         return container
 
-    client.containers.list = diagnostic_call(
-        "container listing", original_container_list
-    )
-
-    client.images.pull = pull_local
+    ImageCollection.pull = pull_local
+    VolumeCollection.create = create_volume
+    ContainerCollection.list = list_containers
+    ContainerCollection.create = create_container
     client.api.inspect_image = inspect_local_image
-    client.volumes.create = create_volume
-    client.containers.create = create_container
 
     volume_name = f"noscape-{bot_id}-data"
     app_state = DeploymentStore(tmp_path / "state" / "noscape.db")
@@ -267,4 +277,8 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
             client.volumes.get(volume_name).remove(force=True)
         except docker.errors.NotFound:
             pass
+        ImageCollection.pull = original_image_pull
+        VolumeCollection.create = original_volume_create
+        ContainerCollection.list = original_container_list
+        ContainerCollection.create = original_container_create
         client.close()
