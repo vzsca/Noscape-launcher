@@ -118,7 +118,9 @@ class DockerRuntime:
     def _serialize(container: Any) -> dict[str, Any]:
         attrs = container.attrs or {}
         config = attrs.get("Config") or {}
-        image = config.get("Image") or (container.image.tags[0] if container.image.tags else "unknown")
+        image = config.get("Image") or (
+            container.image.tags[0] if container.image.tags else "unknown"
+        )
         return {
             "id": container.short_id,
             "name": container.name,
