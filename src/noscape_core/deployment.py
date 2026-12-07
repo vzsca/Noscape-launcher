@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from typing import Any
+from contextlib import contextmanager
+import threading
 from uuid import uuid4
 
 from docker.errors import DockerException, ImageNotFound
@@ -17,6 +19,26 @@ from noscape_core.manifest import BotManifest
 
 BOT_VERSION_LABEL = "io.noscape.bot-version"
 IMAGE_DIGEST_LABEL = "io.noscape.image-digest"
+
+_operation_locks: dict[str, threading.Lock] = {}
+_operation_locks_guard = threading.Lock()
+
+
+class BotOperationInProgress(RuntimeError):
+    """Another mutating operation is already running for this bot."""
+
+
+@contextmanager
+def _bot_operation(bot_id: str):
+    """Serialize mutating operations for one bot within this Core process."""
+    with _operation_locks_guard:
+        lock = _operation_locks.setdefault(bot_id, threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise BotOperationInProgress(bot_id)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class BotAlreadyInstalled(RuntimeError):
@@ -47,6 +69,12 @@ class BotDeploymentService:
         self.state_store = state_store
 
     def install(
+        self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        with _bot_operation(manifest.bot_id):
+            return self._install_locked(manifest, supplied_environment)
+
+    def _install_locked(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
         environment = self._validate_environment(manifest, supplied_environment or {})
@@ -89,6 +117,12 @@ class BotDeploymentService:
             raise DockerOperationFailed("Docker deployment operation failed") from exc
 
     def update(
+        self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        with _bot_operation(manifest.bot_id):
+            return self._update_locked(manifest, supplied_environment)
+
+    def _update_locked(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
         """Replace the running version while retaining the stopped previous container."""
@@ -154,6 +188,10 @@ class BotDeploymentService:
             raise DockerOperationFailed("Bot update failed; previous version restored") from exc
 
     def rollback(self, bot_id: str) -> dict[str, str]:
+        with _bot_operation(bot_id):
+            return self._rollback_locked(bot_id)
+
+    def _rollback_locked(self, bot_id: str) -> dict[str, str]:
         """Reactivate the most recent retained deployment for a bot."""
         store = self._require_store()
         current = store.get_current(bot_id)

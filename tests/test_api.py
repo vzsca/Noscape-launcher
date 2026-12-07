@@ -252,3 +252,58 @@ def test_rollback_endpoint_calls_deployment_service(tmp_path):
 
     assert response.status_code == 200
     assert response.json()["version"] == "1.2.3"
+
+
+def test_deployment_and_history_endpoints_expose_metadata_only(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="container-1",
+        container_name="noscape-sample-bot",
+        version="1.2.3",
+        image="ghcr.io/vzsca/sample-bot:1.2.3",
+        image_digest="sha256:abc123",
+        volume_names=["noscape-sample-bot-data"],
+    )
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        state_store_factory=lambda: store,
+    )
+    client = TestClient(app)
+    deployment = client.get("/api/v1/bots/sample-bot/deployment")
+    history = client.get("/api/v1/bots/sample-bot/history")
+    assert deployment.status_code == 200
+    assert deployment.json()["version"] == "1.2.3"
+    assert history.status_code == 200
+    assert history.json()[0]["action"] == "install"
+    assert "secret" not in deployment.text.lower()
+    assert "secret" not in history.text.lower()
+
+
+def test_deployment_endpoint_returns_404_when_bot_is_not_installed(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    client = TestClient(create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        state_store_factory=lambda: store,
+    ))
+    assert client.get("/api/v1/bots/sample-bot/deployment").status_code == 404

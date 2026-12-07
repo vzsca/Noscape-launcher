@@ -55,3 +55,30 @@ class BotUpdateRequest(BaseModel):
 
     version: str = Field(pattern=r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
     environment: dict[str, str] = Field(default_factory=dict)
+
+
+class DeploymentSnapshot(BaseModel):
+    """Public deployment metadata; deliberately excludes runtime environment."""
+    bot_id: str
+    container_id: str
+    container_name: str
+    version: str
+    image: str
+    image_digest: str
+    volume_names: list[str]
+    status: str
+    deployed_at: str
+
+
+class DeploymentHistoryEntry(BaseModel):
+    id: int
+    bot_id: str
+    action: str
+    container_id: str
+    container_name: str
+    version: str
+    image: str
+    image_digest: str
+    volume_names: list[str]
+    status: str
+    recorded_at: str

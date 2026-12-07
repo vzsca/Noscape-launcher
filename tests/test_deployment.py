@@ -417,3 +417,31 @@ def test_update_refuses_changed_volume_layout_before_stopping_bot(tmp_path):
 
     assert old.status == "running"
     assert docker.containers.created is None
+
+
+def test_same_bot_mutations_are_rejected_while_operation_is_active():
+    import threading
+    from noscape_core.deployment import BotOperationInProgress
+
+    service = BotDeploymentService(FakeDocker())
+    entered = threading.Event()
+    release = threading.Event()
+    result = []
+
+    def blocked_install(_manifest, _environment=None):
+        entered.set()
+        release.wait(timeout=2)
+        return {"state": "running"}
+
+    service._install_locked = blocked_install
+    worker = threading.Thread(
+        target=lambda: result.append(service.install(make_manifest(), {"DISCORD_TOKEN": "x"}))
+    )
+    worker.start()
+    assert entered.wait(timeout=2)
+    with pytest.raises(BotOperationInProgress):
+        service.install(make_manifest(), {"DISCORD_TOKEN": "x"})
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert result == [{"state": "running"}]

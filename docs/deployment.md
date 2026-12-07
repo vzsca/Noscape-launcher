@@ -51,3 +51,15 @@ The Core exposes the installation workflow at `POST /api/v1/bots/{bot_id}/instal
 The endpoint accepts only the `environment` object defined by `BotInstallRequest`. Secret values are passed to Docker at container creation and are not copied into the response or manifest catalogue.
 
 Before reusing an existing named volume, the installer verifies its Noscape ownership labels and refuses unowned volumes.
+
+
+## Deployment state and history API
+
+- `GET /api/v1/bots/{bot_id}/deployment` returns the current deployment metadata.
+- `GET /api/v1/bots/{bot_id}/history?limit=20` returns the newest history entries (1–100).
+
+These responses contain image digests, versions, container identifiers, volume names, statuses and timestamps. They never include container environment variables or secrets.
+
+## Concurrent operations
+
+Install, update and rollback operations are serialized per bot inside the Core process. A conflicting operation receives HTTP 409 instead of racing another deployment. This is a process-local lock: run a single Uvicorn worker. It is not a distributed lock and does not protect multiple Core processes sharing the same Docker daemon or SQLite database.

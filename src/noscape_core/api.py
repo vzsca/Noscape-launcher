@@ -13,6 +13,7 @@ from noscape_core.config import Settings
 from noscape_core.state_store import DeploymentStore
 from noscape_core.deployment import (
     BotAlreadyInstalled,
+    BotOperationInProgress,
     BotDeploymentService,
     BotNotInstalled,
     DeploymentStateUnavailable,
@@ -37,6 +38,8 @@ from noscape_core.schemas import (
     BotUpdateRequest,
     ContainerSummary,
     HealthResponse,
+    DeploymentSnapshot,
+    DeploymentHistoryEntry,
 )
 
 
@@ -72,6 +75,10 @@ def create_app(
             instance = request.app.state.registry_factory()
             request.app.state.registry = instance
         return instance
+
+    @app.exception_handler(BotOperationInProgress)
+    async def bot_operation_in_progress_handler(_request: Request, exc: BotOperationInProgress):
+        return JSONResponse(status_code=409, content={"detail": f"Bot operation already in progress: {exc}"})
 
     @app.exception_handler(BotAlreadyInstalled)
     async def bot_already_installed_handler(_request: Request, exc: BotAlreadyInstalled):
@@ -212,6 +219,32 @@ def create_app(
     def rollback_bot(bot_id: str, request: Request):
         result = deployment_service(request).rollback(bot_id)
         return BotInstallResponse(**result)
+
+    @app.get(
+        "/api/v1/bots/{bot_id}/deployment",
+        response_model=DeploymentSnapshot,
+        tags=["bots"],
+    )
+    def get_bot_deployment(bot_id: str, request: Request) -> DeploymentSnapshot:
+        registry(request).get(bot_id)
+        deployment = request.app.state.state_store_factory().get_current(bot_id)
+        if deployment is None:
+            return JSONResponse(status_code=404, content={"detail": "Bot has no deployment"})
+        return DeploymentSnapshot(**deployment)
+
+    @app.get(
+        "/api/v1/bots/{bot_id}/history",
+        response_model=list[DeploymentHistoryEntry],
+        tags=["bots"],
+    )
+    def get_bot_history(
+        bot_id: str,
+        request: Request,
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    ) -> list[DeploymentHistoryEntry]:
+        registry(request).get(bot_id)
+        entries = request.app.state.state_store_factory().list_history(bot_id, limit)
+        return [DeploymentHistoryEntry(**entry) for entry in entries]
 
     @app.get("/api/v1/bots/{bot_id}", response_model=BotManifest, tags=["bots"])
     def get_bot(bot_id: str, request: Request) -> BotManifest:
