@@ -222,3 +222,198 @@ def test_install_records_non_secret_deployment_metadata(tmp_path):
     assert current["image_digest"] == "sha256:abc123"
     assert current["volume_names"] == ["noscape-sample-bot-data"]
     assert "secret-value" not in str(current)
+
+
+class StatefulContainer:
+    def __init__(self, container_id, name, status, labels, environment, mounts, fail_start=False):
+        self.id = container_id
+        self.name = name
+        self.status = status
+        self.labels = labels
+        self.fail_start = fail_start
+        self.removed = False
+        self.attrs = {
+            "Config": {"Labels": labels, "Env": environment},
+            "Mounts": mounts,
+            "State": {"Status": status},
+        }
+
+    def reload(self):
+        self.attrs["State"]["Status"] = self.status
+
+    def stop(self, timeout=10):
+        self.status = "exited"
+        self.reload()
+
+    def start(self):
+        if self.fail_start:
+            raise RuntimeError("simulated start failure")
+        self.status = "running"
+        self.reload()
+
+    def remove(self, force=False):
+        self.removed = force
+
+
+class StatefulContainers:
+    def __init__(self, current):
+        self.items = {current.id: current}
+        self.created = None
+        self.fail_candidate_start = False
+
+    def get(self, container_id):
+        return self.items[container_id]
+
+    def create(self, **kwargs):
+        mounts = [
+            {
+                "Type": "volume",
+                "Name": name,
+                "Destination": options["bind"],
+                "RW": options["mode"] != "ro",
+            }
+            for name, options in kwargs["volumes"].items()
+        ]
+        candidate = StatefulContainer(
+            "candidate-id",
+            kwargs["name"],
+            "created",
+            kwargs["labels"],
+            [f"{key}={value}" for key, value in kwargs["environment"].items()],
+            mounts,
+            fail_start=self.fail_candidate_start,
+        )
+        self.items[candidate.id] = candidate
+        self.created = candidate
+        return candidate
+
+
+class StatefulVolumes:
+    def get(self, name):
+        return type(
+            "Volume",
+            (),
+            {
+                "attrs": {
+                    "Labels": {
+                        "io.noscape.managed": "true",
+                        "io.noscape.bot-id": "sample-bot",
+                    }
+                }
+            },
+        )()
+
+
+class StatefulDocker:
+    def __init__(self, current):
+        self.containers = StatefulContainers(current)
+        self.volumes = StatefulVolumes()
+        self.images = FakeImages()
+        self.api = FakeAPI()
+
+
+def make_stateful_current():
+    from noscape_core.deployment import IMAGE_DIGEST_LABEL
+
+    labels = {
+        "io.noscape.managed": "true",
+        "io.noscape.bot-id": "sample-bot",
+        "io.noscape.bot-version": "1.2.3",
+        IMAGE_DIGEST_LABEL: "sha256:old",
+    }
+    mounts = [{
+        "Type": "volume",
+        "Name": "noscape-sample-bot-data",
+        "Destination": "/data",
+        "RW": True,
+    }]
+    return StatefulContainer(
+        "old-container-id",
+        "noscape-sample-bot",
+        "running",
+        labels,
+        ["DISCORD_TOKEN=existing-secret", "LOG_LEVEL=INFO"],
+        mounts,
+    )
+
+
+def seed_state_store(tmp_path):
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="old-container-id",
+        container_name="noscape-sample-bot",
+        version="1.2.3",
+        image="ghcr.io/vzsca/sample-bot:1.2.3",
+        image_digest="sha256:old",
+        volume_names=["noscape-sample-bot-data"],
+    )
+    return store
+
+
+def test_update_retains_old_container_and_rollback_restores_it(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    target = make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    )
+
+    updated = service.update(target)
+
+    assert updated["version"] == "1.3.0"
+    assert docker.containers.created.status == "running"
+    assert old.status == "exited"
+    assert docker.containers.created.attrs["Config"]["Env"][0] == "DISCORD_TOKEN=existing-secret"
+    assert store.get_current("sample-bot")["version"] == "1.3.0"
+
+    rolled_back = service.rollback("sample-bot")
+
+    assert rolled_back["version"] == "1.2.3"
+    assert old.status == "running"
+    assert docker.containers.created.status == "exited"
+    assert store.get_current("sample-bot")["container_id"] == "old-container-id"
+
+
+def test_update_restores_old_container_if_new_container_fails_to_start(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    docker.containers.fail_candidate_start = True
+    store = seed_state_store(tmp_path)
+    target = make_manifest(version="1.3.0", image="ghcr.io/vzsca/sample-bot:1.3.0")
+
+    with pytest.raises(DockerOperationFailed, match="previous version restored"):
+        BotDeploymentService(docker, store).update(target)
+
+    assert old.status == "running"
+    assert docker.containers.created.removed
+    assert store.get_current("sample-bot")["version"] == "1.2.3"
+
+
+def test_update_refuses_changed_volume_layout_before_stopping_bot(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    target = make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+        volumes=[{"name": "data", "target": "/new-data"}],
+    )
+
+    with pytest.raises(DockerOperationFailed, match="volume"):
+        BotDeploymentService(docker, store).update(target)
+
+    assert old.status == "running"
+    assert docker.containers.created is None
