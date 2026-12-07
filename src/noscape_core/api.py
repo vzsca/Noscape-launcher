@@ -167,6 +167,23 @@ def create_app(
         result = deployment_service(request).install(manifest, payload.environment)
         return BotInstallResponse(**result)
 
+    @app.post(
+        "/api/v1/bots/{bot_id}/configuration",
+        response_model=BotInstallResponse,
+        tags=["bots"],
+    )
+    def update_bot_configuration(
+        bot_id: str, payload: BotInstallRequest, request: Request
+    ) -> BotInstallResponse:
+        if not payload.environment:
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Provide at least one configuration value to change"},
+            )
+        manifest = registry(request).get(bot_id)
+        result = deployment_service(request).update(manifest, payload.environment)
+        return BotInstallResponse(**result)
+
     @app.get("/api/v1/bots/{bot_id}/releases", tags=["bots"])
     def list_bot_releases(bot_id: str, request: Request, include_prereleases: bool = False):
         manifest = registry(request).get(bot_id)
