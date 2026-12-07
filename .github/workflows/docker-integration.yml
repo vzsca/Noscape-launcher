@@ -1,0 +1,72 @@
+name: Docker Integration
+
+on:
+  push:
+    branches: ["dev/**"]
+  pull_request:
+    branches: ["dev/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bot-images:
+    name: Build and smoke-test bot images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - bot: v-bot
+            repository: vzsca/v-bot
+            ref: noscape/docker-adapter
+            context: v-bot
+            image: noscape-v-bot:ci
+            runtime: python
+            check: "import os, pathlib; assert os.getuid() == 10001; p = pathlib.Path('/data/noscape-smoke.txt'); p.write_text('persistent'); assert p.read_text() == 'persistent'"
+          - bot: .exe
+            repository: vzsca/.exe
+            ref: noscape/docker-adapter
+            context: dot-exe
+            image: noscape-exe:ci
+            runtime: python
+            check: "import os, pathlib; assert os.getuid() == 10001; p = pathlib.Path('/data/noscape-smoke.txt'); p.write_text('persistent'); assert p.read_text() == 'persistent'"
+    steps:
+      - name: Check out Core
+        uses: actions/checkout@v4
+        with:
+          path: core
+
+      - name: Check out bot source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
+          path: ${{ matrix.context }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: false
+          load: true
+          tags: ${{ matrix.image }}
+          cache-from: type=gha,scope=${{ matrix.bot }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.bot }}
+
+      - name: Verify non-root runtime and writable persistent storage
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -euo pipefail
+          volume="noscape-${{ matrix.context }}-ci"
+          docker volume create "$volume" >/dev/null
+          trap 'docker volume rm -f "$volume" >/dev/null' EXIT
+          docker run --rm --entrypoint ${{ matrix.runtime }} -v "$volume:/data" "$IMAGE" -c "$CHECK"
+          docker run --rm --entrypoint ${{ matrix.runtime }} -v "$volume:/data" "$IMAGE" -c "from pathlib import Path; assert Path('/data/noscape-smoke.txt').read_text() == 'persistent'"
