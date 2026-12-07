@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from docker.errors import APIError, DockerException, ImageNotFound, NotFound
+from docker.errors import DockerException, ImageNotFound
 
 from noscape_core.docker_runtime import (
     BOT_ID_LABEL,

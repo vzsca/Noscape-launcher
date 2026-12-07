@@ -90,3 +90,43 @@ def test_get_unknown_bot_returns_404(tmp_path):
     response = client.get("/api/v1/bots/missing-bot")
 
     assert response.status_code == 404
+
+
+class FakeDeploymentService:
+    def __init__(self, _runtime):
+        pass
+
+    def install(self, manifest, environment):
+        assert environment == {"DISCORD_TOKEN": "secret"}
+        return {
+            "bot_id": manifest.bot_id,
+            "container_id": "container-id",
+            "name": "noscape-sample-bot",
+            "version": manifest.version,
+            "image_digest": "sha256:abc123",
+            "state": "running",
+        }
+
+
+def test_install_bot_endpoint(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "environment": [{"name": "DISCORD_TOKEN", "secret": True}],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+    )
+
+    response = TestClient(app).post(
+        "/api/v1/bots/sample-bot/install",
+        json={"environment": {"DISCORD_TOKEN": "secret"}},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["image_digest"] == "sha256:abc123"

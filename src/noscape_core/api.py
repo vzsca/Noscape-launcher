@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query, Request, status
 from fastapi.responses import JSONResponse
-from fastapi import status
 
 from noscape_core import __version__
 from noscape_core.deployment import (
@@ -37,6 +36,7 @@ from noscape_core.schemas import (
 def create_app(
     runtime_factory: Callable[[], DockerRuntime] = DockerRuntime,
     registry_factory: Callable[[], ManifestRegistry] = ManifestRegistry,
+    deployment_factory: Callable[[DockerRuntime], BotDeploymentService] | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Noscape Launcher Core",
@@ -118,9 +118,12 @@ def create_app(
         bot_id: str, payload: BotInstallRequest, request: Request
     ) -> BotInstallResponse:
         manifest = registry(request).get(bot_id)
-        result = BotDeploymentService(runtime(request)._get_client()).install(
-            manifest, payload.environment
+        service = (
+            deployment_factory(runtime(request))
+            if deployment_factory is not None
+            else BotDeploymentService(runtime(request)._get_client())
         )
+        result = service.install(manifest, payload.environment)
         return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}", response_model=BotManifest, tags=["bots"])
