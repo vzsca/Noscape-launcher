@@ -204,6 +204,49 @@ async function submitInstall(event) {
   }
 }
 
+function openConfiguration(botId) {
+  const bot = state.bots.find((item) => item.bot_id === botId);
+  if (!bot) return;
+  $("#config-title").textContent = "Edit " + bot.name + " configuration";
+  $("#config-fields").innerHTML = bot.environment.map((variable) => {
+    const type = variable.secret ? "password" : "text";
+    return '<label class="form-field"><span class="field-label"><span>' + esc(variable.name) + (variable.required ? ' <span class="required-star">*</span>' : '') + '</span><small>' + (variable.secret ? 'SECRET' : variable.required ? 'REQUIRED' : 'OPTIONAL') + '</small></span><input class="field-input" name="' + esc(variable.name) + '" type="' + type + '" autocomplete="off" placeholder="Leave blank to keep the current value"><span class="field-help">' + esc(variable.description || '') + '</span></label>';
+  }).join("") || '<p class="field-help">This bot has no configurable environment values.</p>';
+  $("#config-form").dataset.botId = botId;
+  $("#config-dialog").showModal();
+}
+
+async function submitConfiguration(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const botId = form.dataset.botId;
+  const environment = {};
+  $("#config-fields input").forEach((input) => {
+    if (input.value !== "") environment[input.name] = input.value;
+  });
+  if (!Object.keys(environment).length) {
+    toast("Enter at least one value to change.", "error");
+    return;
+  }
+  const submit = $("#config-submit");
+  submit.disabled = true;
+  submit.textContent = "Applying…";
+  try {
+    const result = await api("/api/v1/bots/" + encodeURIComponent(botId) + "/configuration", {
+      method: "POST", body: JSON.stringify({ environment }),
+    });
+    $("#config-dialog").close();
+    form.reset();
+    toast(result.bot_id + " configuration updated");
+    await refreshAll({ quiet: true });
+    openBotDetail(botId);
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Apply configuration";
+  }
+}
 function openBotDetail(botId) {
   const bot = state.bots.find((item) => item.bot_id === botId);
   if (!bot) return;
@@ -234,7 +277,7 @@ async function renderBotDetail(bot) {
       <div class="detail-kv"><span>Deployed</span><span>${esc(new Date(deployment.deployed_at).toLocaleString())}</span></div>
       <div class="detail-kv"><span>Volumes</span><span>${deployment.volume_names.map(esc).join(", ") || "None"}</span></div>
     </section>
-    <section class="detail-card"><h3>Runtime controls</h3><div class="detail-actions"><button class="button button-secondary" data-detail-action="logs" data-id="${esc(deployment.container_id)}" data-name="${esc(deployment.container_name)}">View logs</button>${runtimeState === "running" ? `<button class="button button-secondary" data-container-action="restart" data-id="${esc(deployment.container_id)}">Restart</button><button class="button button-danger" data-container-action="stop" data-id="${esc(deployment.container_id)}">Stop</button>` : `<button class="button button-primary" data-container-action="start" data-id="${esc(deployment.container_id)}">Start</button>`}</div></section>
+    <section class="detail-card"><h3>Runtime controls</h3><div class="detail-actions"><button class="button button-secondary" data-configure="${esc(bot.bot_id)}">Edit configuration</button><button class="button button-secondary" data-detail-action="logs" data-id="${esc(deployment.container_id)}" data-name="${esc(deployment.container_name)}">View logs</button>${runtimeState === "running" ? `<button class="button button-secondary" data-container-action="restart" data-id="${esc(deployment.container_id)}">Restart</button><button class="button button-danger" data-container-action="stop" data-id="${esc(deployment.container_id)}">Stop</button>` : `<button class="button button-primary" data-container-action="start" data-id="${esc(deployment.container_id)}">Start</button>`}</div></section>
     <section class="detail-card"><h3>Deployment history</h3><div id="detail-history" class="activity-list"><div class="empty-state">Loading history…</div></div></section>
   </div>
   <div class="detail-column">
@@ -370,6 +413,7 @@ document.addEventListener("click", (event) => {
   if (target.dataset.action === "navigate-bots") { showView("bots"); return; }
   if (target.dataset.detail) { openBotDetail(target.dataset.detail); return; }
   if (target.dataset.install) { openInstall(target.dataset.install); return; }
+  if (target.dataset.configure) { openConfiguration(target.dataset.configure); return; }
   if (target.dataset.logs) { showLogs(target.dataset.logs, target.dataset.name); return; }
   if (target.dataset.detailAction === "logs") { showLogs(target.dataset.id, target.dataset.name); return; }
   if (target.dataset.containerAction) {
@@ -393,6 +437,7 @@ document.addEventListener("click", (event) => {
 });
 
 $("#install-form").addEventListener("submit", submitInstall);
+$("#config-form").addEventListener("submit", submitConfiguration);
 $("#confirm-submit").addEventListener("click", runConfirm);
 $("#refresh-button").addEventListener("click", () => refreshAll());
 $("#activity-refresh").addEventListener("click", loadActivity);
