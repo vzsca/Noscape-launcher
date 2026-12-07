@@ -41,3 +41,12 @@ Only containers with the Noscape management label can be operated on. This is an
 3. Add GHCR release discovery and digest-pinned updates with data-preserving rollback.
 4. Adapt v-bot and .exe against the manifest and labels.
 5. Build the UI against the stable HTTP API.
+
+## Bot catalogue
+
+The Core reads validated JSON bot manifests from `NOSCAPE_MANIFEST_DIR` (default: `./manifests`). The read-only catalogue API exposes:
+
+- `GET /api/v1/bots`
+- `GET /api/v1/bots/{bot_id}`
+
+This stage only discovers and validates bot metadata. It does not install images or create containers.

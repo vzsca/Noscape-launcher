@@ -1,6 +1,9 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
+from noscape_core.registry import ManifestRegistry
 
 
 class FakeRuntime:
@@ -64,3 +67,26 @@ def test_logs_tail_is_bounded():
     client = TestClient(create_app(lambda: FakeRuntime()))
 
     assert client.get("/api/v1/containers/abc123/logs?tail=1001").status_code == 422
+
+def test_list_bots_returns_validated_manifests(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    client = TestClient(create_app(lambda: FakeRuntime(), lambda: ManifestRegistry(tmp_path)))
+
+    response = client.get("/api/v1/bots")
+
+    assert response.status_code == 200
+    assert response.json()[0]["bot_id"] == "sample-bot"
+
+
+def test_get_unknown_bot_returns_404(tmp_path):
+    client = TestClient(create_app(lambda: FakeRuntime(), lambda: ManifestRegistry(tmp_path)))
+
+    response = client.get("/api/v1/bots/missing-bot")
+
+    assert response.status_code == 404
