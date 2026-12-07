@@ -134,7 +134,8 @@ class BotDeploymentService:
         current = store.get_current(manifest.bot_id)
         if current is None:
             raise BotNotInstalled(manifest.bot_id)
-        if current["version"] == manifest.version and not supplied_environment:
+        same_version = current["version"] == manifest.version
+        if same_version and not supplied_environment:
             raise DockerOperationFailed(
                 "The requested bot version is already installed; "
                 "provide configuration changes to recreate it"
@@ -151,7 +152,11 @@ class BotDeploymentService:
                 manifest, old_container, supplied_environment or {}
             )
             volumes = self._reuse_volumes(manifest, old_container)
-            image_id, digest = self._pull_image(manifest)
+            if same_version:
+                image_id = old_container.image.id
+                digest = current["image_digest"]
+            else:
+                image_id, digest = self._pull_image(manifest)
             candidate = self.client.containers.create(
                 image=image_id,
                 name=f"noscape-{manifest.bot_id}-{manifest.version}-{uuid4().hex[:8]}",
