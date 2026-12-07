@@ -88,3 +88,17 @@ def test_manifest_rejects_unreasonable_healthcheck_timeouts():
 
     with pytest.raises(ValidationError):
         BotManifest.model_validate(data)
+
+
+def test_manifest_can_list_a_bot_while_its_release_is_pending():
+    manifest = BotManifest.model_validate(
+        valid_manifest(installable=False, availability_note="Image release pending")
+    )
+
+    assert manifest.installable is False
+    assert manifest.availability_note == "Image release pending"
+
+
+def test_non_installable_manifest_requires_availability_note():
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(valid_manifest(installable=False))

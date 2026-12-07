@@ -150,11 +150,11 @@ function renderBots() {
     const deployment = state.deployments.get(bot.bot_id);
     const icon = bot.bot_id === "v-bot" ? "VB" : bot.bot_id === "exe" ? ".EX" : bot.bot_id.slice(0, 2).toUpperCase();
     return `<article class="bot-card">
-      <div class="bot-card-top"><div class="bot-card-title"><div class="service-icon">${esc(icon)}</div><div><h3>${esc(bot.name)}</h3><span class="eyebrow">${esc(bot.bot_id)}</span></div></div>${deployment ? statusPill(deployment.status) : state.deploymentErrors.has(bot.bot_id) ? '<span class="status-pill status-neutral">Status unavailable</span>' : '<span class="status-pill status-neutral">Available</span>'}</div>
+      <div class="bot-card-top"><div class="bot-card-title"><div class="service-icon">${esc(icon)}</div><div><h3>${esc(bot.name)}</h3><span class="eyebrow">${esc(bot.bot_id)}</span></div></div>${deployment ? statusPill(deployment.status) : state.deploymentErrors.has(bot.bot_id) ? '<span class="status-pill status-neutral">Status unavailable</span>' : bot.installable ? '<span class="status-pill status-neutral">Available</span>' : '<span class="status-pill status-stopped">Release pending</span>'}</div>
       <p>${esc(bot.description || "No description provided.")}</p>
       ${state.deploymentErrors.has(bot.bot_id) ? '<p class="field-help">Could not verify installation: ' + esc(state.deploymentErrors.get(bot.bot_id)) + '</p>' : ''}
       <div class="bot-meta"><span>VERSION ${esc(bot.version)}</span><span>·</span><span>${bot.environment.length} CONFIG VALUES</span><span>·</span><span>${bot.volumes.length} VOLUMES</span></div>
-      <div class="bot-card-actions"><button class="button button-secondary" data-detail="${esc(bot.bot_id)}">Details</button>${deployment ? '<button class="button button-primary" data-detail="' + esc(bot.bot_id) + '">Manage</button>' : state.deploymentErrors.has(bot.bot_id) ? '<button class="button button-secondary" data-refresh-status="true">Retry status</button>' : '<button class="button button-primary" data-install="' + esc(bot.bot_id) + '">Install</button>'}</div>
+      <div class="bot-card-actions"><button class="button button-secondary" data-detail="${esc(bot.bot_id)}">Details</button>${deployment ? '<button class="button button-primary" data-detail="' + esc(bot.bot_id) + '">Manage</button>' : state.deploymentErrors.has(bot.bot_id) ? '<button class="button button-secondary" data-refresh-status="true">Retry status</button>' : bot.installable ? '<button class="button button-primary" data-install="' + esc(bot.bot_id) + '">Install</button>' : '<button class="button button-secondary" disabled title="' + esc(bot.availability_note || "Release not published") + '">Release pending</button>'}</div>
     </article>`;
   }).join("") : '<div class="empty-state">No bots match this filter.</div>';
 }
@@ -169,7 +169,7 @@ function renderContainers() {
 
 function openInstall(botId) {
   const bot = state.bots.find((item) => item.bot_id === botId);
-  if (!bot) return;
+  if (!bot || !bot.installable) return;
   $("#install-title").textContent = `Install ${bot.name}`;
   $("#install-fields").innerHTML = bot.environment.map((variable) => {
     const type = variable.secret ? "password" : "text";
@@ -275,7 +275,7 @@ async function renderBotDetail(bot) {
     return;
   }
   if (!deployment) {
-    $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">This bot is available in the local catalogue but has not been installed.</p><div class="detail-actions spaced"><button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button></div></section></div>`;
+    $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">${bot.installable ? "This bot is available in the local catalogue but has not been installed." : esc(bot.availability_note || "This bot release is not available yet.")}</p><div class="detail-actions spaced">${bot.installable ? `<button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button>` : '<button class="button button-secondary" disabled>Release pending</button>'}</div></section></div>`;
     return;
   }
   $("#detail-content").innerHTML = `<div class="detail-column">

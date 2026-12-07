@@ -34,6 +34,14 @@ jobs:
             bot_id: exe
             initial_version: "0.1.0"
             next_version: "0.1.1"
+          - bot: noscape-bot-3
+            repository: vzsca/noscape-bot-3
+            ref: noscape/twitch-youtube-migration
+            context: noscape-bot-3
+            base_image: noscape-bot-3:ci
+            bot_id: noscape-bot-3
+            initial_version: "0.1.0"
+            next_version: "0.1.1"
 
     steps:
       - name: Check out Core

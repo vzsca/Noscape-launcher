@@ -362,3 +362,29 @@ def test_deployment_endpoint_returns_404_when_bot_is_not_installed(tmp_path):
         state_store_factory=lambda: store,
     ))
     assert client.get("/api/v1/bots/sample-bot/deployment").status_code == 404
+
+
+def test_install_endpoint_rejects_bot_with_pending_release(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "installable": False,
+        "availability_note": "Image release pending",
+        "environment": [{"name": "DISCORD_TOKEN", "secret": True}],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+    )
+
+    response = TestClient(app).post(
+        "/api/v1/bots/sample-bot/install",
+        json={"environment": {"DISCORD_TOKEN": "secret"}},
+    )
+
+    assert response.status_code == 409
+    assert "Image release pending" in response.json()["detail"]

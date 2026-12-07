@@ -29,6 +29,7 @@ A manifest declares:
 - `bot_id`, `name`, `description`, `version` and `image`.
 - Optional `release_repository`, restricted to a repository in the `vzsca` GitHub namespace.
 - `min_core_version`: the minimum compatible Core version.
+- Optional `installable` (default `true`) and `availability_note`. A bot awaiting its first published image can remain visible in the catalogue with `installable: false`; the UI disables installation and the API returns HTTP 409 until the manifest is switched back to `true`. A non-installable manifest must provide an availability note. The launcher never attempts to pull an unpublished image.
 - `environment`: names and metadata for runtime settings; secret values are entered separately and never stored in the manifest.
 - `volumes`: named Docker volumes and their container mount targets.
 

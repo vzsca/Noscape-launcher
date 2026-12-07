@@ -63,6 +63,10 @@ class BotHealthcheck(BaseModel):
     poll_interval_seconds: float = Field(default=2.0, ge=0.1, le=10.0)
 
 
+class ManifestNotInstallable(ValueError):
+    """The bot is listed but its container release is not available yet."""
+
+
 class BotManifest(BaseModel):
     """The declarative, security-constrained install contract for one bot."""
 
@@ -79,6 +83,8 @@ class BotManifest(BaseModel):
     environment: list[BotEnvironmentVariable] = Field(default_factory=list)
     volumes: list[BotVolume] = Field(default_factory=list)
     healthcheck: BotHealthcheck | None = None
+    installable: bool = True
+    availability_note: str | None = Field(default=None, max_length=240)
 
     @field_validator("image")
     @classmethod
@@ -89,6 +95,11 @@ class BotManifest(BaseModel):
 
     @model_validator(mode="after")
     def validate_manifest(self) -> BotManifest:
+        if not self.installable and not self.availability_note:
+            raise ValueError("A non-installable bot must explain why it is unavailable")
+        if self.installable and self.availability_note is not None:
+            raise ValueError("Installable bots cannot define an availability note")
+
         expected_image = f"ghcr.io/vzsca/{self.bot_id}:{self.version}"
         if self.image != expected_image:
             raise ValueError("Image must match the bot ID and immutable manifest version")
