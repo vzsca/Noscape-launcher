@@ -173,7 +173,6 @@ def test_install_does_not_leave_a_failed_container_running():
     assert failed.removed
 
 
-
 def test_install_rejects_preexisting_volume_not_owned_by_noscape():
     docker = FakeDocker()
 
@@ -204,7 +203,6 @@ def test_install_requires_a_repository_digest():
         )
 
     assert docker.containers.created is None
-
 
 
 def test_install_records_non_secret_deployment_metadata(tmp_path):
@@ -447,7 +445,6 @@ def test_same_bot_mutations_are_rejected_while_operation_is_active():
     assert result == [{"state": "running"}]
 
 
-
 def test_healthcheck_wait_accepts_healthy_container():
     class HealthyContainer:
         attrs = {"State": {"Status": "running", "Health": {"Status": "healthy"}}}
@@ -491,7 +488,6 @@ def test_healthcheck_wait_rejects_unhealthy_missing_or_timed_out_container(
 
     with pytest.raises(DockerOperationFailed, match=message):
         BotDeploymentService._wait_for_healthcheck(HealthContainer(), manifest)
-
 
 
 @pytest.mark.parametrize(
