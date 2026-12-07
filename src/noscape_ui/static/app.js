@@ -3,6 +3,7 @@ const state = {
   bots: [],
   containers: [],
   deployments: new Map(),
+  deploymentErrors: new Map(),
   selectedBot: null,
   currentLogs: "",
   confirmAction: null,
@@ -98,13 +99,14 @@ async function refreshAll({ quiet = false } = {}) {
     state.containers = containersResult.status === "fulfilled" ? containersResult.value : [];
     const deployments = await Promise.all(state.bots.map(async (bot) => {
       try {
-        return [bot.bot_id, await api(`/api/v1/bots/${encodeURIComponent(bot.bot_id)}/deployment`)];
+        return [bot.bot_id, await api(`/api/v1/bots/${encodeURIComponent(bot.bot_id)}/deployment`), null];
       } catch (error) {
-        if (String(error.message).includes("no deployment") || String(error.message).includes("404")) return [bot.bot_id, null];
-        return [bot.bot_id, null];
+        if (String(error.message).toLowerCase().includes("no deployment")) return [bot.bot_id, null, null];
+        return [bot.bot_id, null, error.message];
       }
     }));
-    state.deployments = new Map(deployments.filter(([, value]) => value));
+    state.deployments = new Map(deployments.filter(([, value]) => value).map(([botId, value]) => [botId, value]));
+    state.deploymentErrors = new Map(deployments.filter(([, , error]) => error).map(([botId, , error]) => [botId, error]));
     renderOverview();
     renderBots();
     renderContainers();
@@ -146,10 +148,11 @@ function renderBots() {
     const deployment = state.deployments.get(bot.bot_id);
     const icon = bot.bot_id === "v-bot" ? "VB" : bot.bot_id === "exe" ? ".EX" : bot.bot_id.slice(0, 2).toUpperCase();
     return `<article class="bot-card">
-      <div class="bot-card-top"><div class="bot-card-title"><div class="service-icon">${esc(icon)}</div><div><h3>${esc(bot.name)}</h3><span class="eyebrow">${esc(bot.bot_id)}</span></div></div>${deployment ? statusPill(deployment.status) : '<span class="status-pill status-neutral">Available</span>'}</div>
+      <div class="bot-card-top"><div class="bot-card-title"><div class="service-icon">${esc(icon)}</div><div><h3>${esc(bot.name)}</h3><span class="eyebrow">${esc(bot.bot_id)}</span></div></div>${deployment ? statusPill(deployment.status) : state.deploymentErrors.has(bot.bot_id) ? '<span class="status-pill status-neutral">Status unavailable</span>' : '<span class="status-pill status-neutral">Available</span>'}</div>
       <p>${esc(bot.description || "No description provided.")}</p>
+      ${state.deploymentErrors.has(bot.bot_id) ? '<p class="field-help">Could not verify installation: ' + esc(state.deploymentErrors.get(bot.bot_id)) + '</p>' : ''}
       <div class="bot-meta"><span>VERSION ${esc(bot.version)}</span><span>·</span><span>${bot.environment.length} CONFIG VALUES</span><span>·</span><span>${bot.volumes.length} VOLUMES</span></div>
-      <div class="bot-card-actions"><button class="button button-secondary" data-detail="${esc(bot.bot_id)}">Details</button>${deployment ? '<button class="button button-primary" data-detail="' + esc(bot.bot_id) + '">Manage</button>' : '<button class="button button-primary" data-install="' + esc(bot.bot_id) + '">Install</button>'}</div>
+      <div class="bot-card-actions"><button class="button button-secondary" data-detail="${esc(bot.bot_id)}">Details</button>${deployment ? '<button class="button button-primary" data-detail="' + esc(bot.bot_id) + '">Manage</button>' : state.deploymentErrors.has(bot.bot_id) ? '<button class="button button-secondary" data-refresh-status="true">Retry status</button>' : '<button class="button button-primary" data-install="' + esc(bot.bot_id) + '">Install</button>'}</div>
     </article>`;
   }).join("") : '<div class="empty-state">No bots match this filter.</div>';
 }
@@ -265,6 +268,10 @@ async function renderBotDetail(bot) {
   $("#detail-description").textContent = bot.description || "No description provided.";
   $("#detail-status").className = `status-pill ${runtimeState === "running" ? "status-running" : deployment ? "status-stopped" : "status-neutral"}`;
   $("#detail-status").textContent = deployment ? runtimeState : "Not installed";
+  if (!deployment && state.deploymentErrors.has(bot.bot_id)) {
+    $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Deployment status unavailable</h3><p class="page-description">${esc(state.deploymentErrors.get(bot.bot_id))}</p><p class="field-help">Noscape could not confirm whether this bot is installed. Refresh the status before attempting another installation.</p><div class="detail-actions"><button class="button button-secondary" data-refresh-status="true">Retry status</button></div></section></div>`;
+    return;
+  }
   if (!deployment) {
     $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">This bot is available in the local catalogue but has not been installed.</p><div class="detail-actions spaced"><button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button></div></section></div>`;
     return;
@@ -305,9 +312,22 @@ async function loadReleases(botId, currentVersion) {
     const releases = await api(`/api/v1/bots/${encodeURIComponent(botId)}/releases`);
     if (!area.isConnected) return;
     const choices = releases.filter((release) => compareStableVersions(release.version, currentVersion) > 0);
-    area.innerHTML = choices.length
-      ? `<select class="release-select" id="release-select">${choices.map((release) => `<option value="${esc(release.version)}">${esc(release.name)} · ${esc(release.version)}</option>`).join("")}</select><button class="button button-primary" id="update-button">Update bot</button><p class="field-help">Installed: ${esc(currentVersion)}. Release tags are checked by the Core before update.</p>`
-      : '<div class="empty-state">No newer stable releases found.</div>';
+    if (!choices.length) {
+      area.innerHTML = '<div class="empty-state">No newer stable releases found.</div>';
+      return;
+    }
+    area.innerHTML = `<label class="form-field"><span class="field-label">Available stable release</span><select class="release-select" id="release-select">${choices.map((release) => `<option value="${esc(release.version)}">${esc(release.name)} · ${esc(release.version)}</option>`).join("")}</select></label><div id="release-notes" class="release-notes"></div><button class="button button-primary" id="update-button">Update bot</button><p class="field-help">Installed: ${esc(currentVersion)}. The Core verifies the selected published release before pulling its image.</p>`;
+    const renderSelectedRelease = () => {
+      const selected = choices.find((release) => release.version === $("#release-select").value);
+      if (!selected) return;
+      const published = selected.published_at ? new Date(selected.published_at).toLocaleString() : "Publication date unavailable";
+      const link = typeof selected.html_url === "string" && selected.html_url.startsWith("https://github.com/")
+        ? `<a href="${esc(selected.html_url)}" target="_blank" rel="noopener noreferrer">Open GitHub release ↗</a>`
+        : "";
+      $("#release-notes").innerHTML = `<div class="release-meta"><strong>${esc(selected.name)}</strong><span>v${esc(selected.version)} · ${esc(published)}</span></div><div class="release-body">${esc(selected.body || "No release notes provided.")}</div>${link}`;
+    };
+    $("#release-select").addEventListener("change", renderSelectedRelease);
+    renderSelectedRelease();
     $("#update-button")?.addEventListener("click", () => confirmAction(
       "Update bot",
       `Update ${botId} to ${$("#release-select").value}? The current container will be retained for rollback.`,
@@ -414,6 +434,7 @@ document.addEventListener("click", (event) => {
   if (target.dataset.detail) { openBotDetail(target.dataset.detail); return; }
   if (target.dataset.install) { openInstall(target.dataset.install); return; }
   if (target.dataset.configure) { openConfiguration(target.dataset.configure); return; }
+  if (target.dataset.refreshStatus) { refreshAll(); return; }
   if (target.dataset.logs) { showLogs(target.dataset.logs, target.dataset.name); return; }
   if (target.dataset.detailAction === "logs") { showLogs(target.dataset.id, target.dataset.name); return; }
   if (target.dataset.containerAction) {
