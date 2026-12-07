@@ -98,6 +98,14 @@
         <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Cancel</button><button class="button button-primary" id="install-submit" type="submit">Install bot</button></div>
       </form>
     </dialog>
+    <dialog id="config-dialog" class="modal">
+      <form id="config-form" method="dialog">
+        <div class="modal-heading"><div><div class="eyebrow">BOT CONFIGURATION</div><h2 id="config-title">Edit bot configuration</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
+        <p class="modal-description">Enter only the values you want to replace. Leave a field blank to keep its current value. Existing secrets are never displayed. The container will be recreated and the previous deployment retained for rollback.</p>
+        <div id="config-fields" class="form-fields"></div>
+        <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Cancel</button><button class="button button-primary" id="config-submit" type="submit">Apply configuration</button></div>
+      </form>
+    </dialog>
     <dialog id="logs-dialog" class="modal logs-modal">
       <div class="modal-heading"><div><div class="eyebrow">DOCKER OUTPUT</div><h2 id="logs-title">Container logs</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
       <pre class="log-output" id="logs-output">Loading logs…</pre>
