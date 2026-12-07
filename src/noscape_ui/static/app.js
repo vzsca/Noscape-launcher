@@ -245,13 +245,23 @@ async function renderBotDetail(bot) {
   loadReleases(bot.bot_id, deployment.version);
 }
 
+function compareStableVersions(left, right) {
+  const parse = (version) => version.split("-")[0].split(".").map((part) => Number(part));
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < 3; index += 1) {
+    if ((a[index] || 0) !== (b[index] || 0)) return (a[index] || 0) - (b[index] || 0);
+  }
+  return 0;
+}
+
 async function loadReleases(botId, currentVersion) {
   const area = $("#release-area");
   if (!area) return;
   try {
     const releases = await api(`/api/v1/bots/${encodeURIComponent(botId)}/releases`);
     if (!area.isConnected) return;
-    const choices = releases.filter((release) => !release.current);
+    const choices = releases.filter((release) => compareStableVersions(release.version, currentVersion) > 0);
     area.innerHTML = choices.length
       ? `<select class="release-select" id="release-select">${choices.map((release) => `<option value="${esc(release.version)}">${esc(release.name)} · ${esc(release.version)}</option>`).join("")}</select><button class="button button-primary" id="update-button">Update bot</button><p class="field-help">Installed: ${esc(currentVersion)}. Release tags are checked by the Core before update.</p>`
       : '<div class="empty-state">No newer stable releases found.</div>';
