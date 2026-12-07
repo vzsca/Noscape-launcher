@@ -79,7 +79,9 @@ function containerRow(container) {
 
 function miniBotRow(bot) {
   const installed = state.deployments.has(bot.bot_id);
-  return `<div class="mini-bot-row"><div class="service-icon">◈</div><div class="service-info"><strong>${esc(bot.name)}</strong><small>v${esc(bot.version)} · ${esc(bot.bot_id)}</small></div><span class="status-pill ${installed ? "status-installed" : "status-neutral"}">${installed ? "Installed" : "Available"}</span></div>`;
+  const unavailable = state.deploymentErrors.has(bot.bot_id);
+  const label = installed ? "Installed" : unavailable ? "Unknown" : "Available";
+  return `<div class="mini-bot-row"><div class="service-icon">◈</div><div class="service-info"><strong>${esc(bot.name)}</strong><small>v${esc(bot.version)} · ${esc(bot.bot_id)}</small></div><span class="status-pill ${installed ? "status-installed" : "status-neutral"}">${label}</span></div>`;
 }
 
 async function refreshAll({ quiet = false } = {}) {
