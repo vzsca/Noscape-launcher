@@ -39,10 +39,10 @@ Both services are intentionally local-only. Do not bind them to a LAN/WAN interf
 - Local bot manifest catalogue.
 - Install form generated from each manifest's environment schema.
 - Managed container list and start, stop, restart and log actions.
-- Current deployment metadata, stable release discovery, update and rollback.
+- Current deployment metadata, stable release discovery with publication dates, release notes and GitHub links, update and rollback.
 - Deployment history.
 
-Secret fields use password inputs and are sent only in the installation request. The UI does not write secrets to browser storage. The Core never returns environment values in deployment metadata.
+Secret fields use password inputs during installation and configuration changes. Values are sent to the local Core only when submitted; the UI does not write secrets to browser storage. The Core never returns environment values in deployment metadata.
 
 ## Current limitations
 
