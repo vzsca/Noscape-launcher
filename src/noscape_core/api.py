@@ -168,9 +168,11 @@ def create_app(
         releases = request.app.state.release_client_factory().list_releases(
             manifest.release_repository, include_prereleases=include_prereleases
         )
+        deployment = request.app.state.state_store_factory().get_current(bot_id)
+        current_version = deployment["version"] if deployment else manifest.version
         for release in releases:
             release["image"] = "ghcr.io/vzsca/" + bot_id + ":" + release["version"]
-            release["current"] = release["version"] == manifest.version
+            release["current"] = release["version"] == current_version
         return releases
 
     @app.post(
