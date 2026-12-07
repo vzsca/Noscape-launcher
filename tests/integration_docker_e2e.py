@@ -136,7 +136,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
                 for mount in first.attrs.get("Mounts", [])
             )
 
-            marker = "from pathlib import Path; p=Path('/data/noscape-e2e.txt'); p.write_text('persistent-data') if not p.exists() else None; assert p.read_text() == 'persistent-data'"
+            marker = (\n                "from pathlib import Path; "\n                "p=Path('/data/noscape-e2e.txt'); "\n                "p.write_text('persistent-data') if not p.exists() else None; "\n                "assert p.read_text() == 'persistent-data'"\n            )
             _exec(first, marker)
 
             listed = http.get("/api/v1/containers")
