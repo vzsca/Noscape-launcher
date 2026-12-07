@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 jobs:
-  bot-images:
-    name: Build and smoke-test bot images
+  lifecycle:
+    name: Core lifecycle E2E (${{ matrix.bot }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -22,16 +22,19 @@ jobs:
             repository: vzsca/v-bot
             ref: noscape/docker-adapter
             context: v-bot
-            image: noscape-v-bot:ci
-            runtime: python
-            check: "import os, pathlib; assert os.getuid() == 10001; p = pathlib.Path('/data/noscape-smoke.txt'); p.write_text('persistent'); assert p.read_text() == 'persistent'"
+            base_image: noscape-v-bot:ci
+            bot_id: v-bot
+            initial_version: "3.8.2"
+            next_version: "3.8.3"
           - bot: .exe
             repository: vzsca/.exe
             ref: noscape/docker-adapter
             context: dot-exe
-            image: noscape-exe:ci
-            runtime: python
-            check: "import os, pathlib; assert os.getuid() == 10001; p = pathlib.Path('/data/noscape-smoke.txt'); p.write_text('persistent'); assert p.read_text() == 'persistent'"
+            base_image: noscape-exe:ci
+            bot_id: exe
+            initial_version: "0.1.0"
+            next_version: "0.1.1"
+
     steps:
       - name: Check out Core
         uses: actions/checkout@v4
@@ -45,28 +48,37 @@ jobs:
           ref: ${{ matrix.ref }}
           path: ${{ matrix.context }}
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: core/pyproject.toml
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build image
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ matrix.context }}
-          push: false
-          load: true
-          tags: ${{ matrix.image }}
-          cache-from: type=gha,scope=${{ matrix.bot }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.bot }}
+      - name: Build adapted bot image
+        run: docker build --pull -t "${{ matrix.base_image }}" "${{ matrix.context }}"
 
-      - name: Verify non-root runtime and writable persistent storage
-        shell: bash
-        env:
-          IMAGE: ${{ matrix.image }}
-          CHECK: ${{ matrix.check }}
+      - name: Build local versioned E2E image
         run: |
-          set -euo pipefail
-          volume="noscape-${{ matrix.context }}-ci"
-          docker volume create "$volume" >/dev/null
-          trap 'docker volume rm -f "$volume" >/dev/null' EXIT
-          docker run --rm --entrypoint ${{ matrix.runtime }} -v "$volume:/data" "$IMAGE" -c "$CHECK"
-          docker run --rm --entrypoint ${{ matrix.runtime }} -v "$volume:/data" "$IMAGE" -c "from pathlib import Path; assert Path('/data/noscape-smoke.txt').read_text() == 'persistent'"
+          docker build \
+            --build-arg BASE_IMAGE="${{ matrix.base_image }}" \
+            -f core/tests/fixtures/e2e.Dockerfile \
+            -t "ghcr.io/vzsca/${{ matrix.bot_id }}:${{ matrix.initial_version }}" \
+            -t "ghcr.io/vzsca/${{ matrix.bot_id }}:${{ matrix.next_version }}" \
+            core
+
+      - name: Install Core and test dependencies
+        working-directory: core
+        run: python -m pip install -e ".[dev]"
+
+      - name: Exercise install, runtime controls, logs, update, rollback and persistence
+        working-directory: core
+        env:
+          NOSCAPE_E2E_BOT_ID: ${{ matrix.bot_id }}
+          NOSCAPE_E2E_INITIAL_VERSION: ${{ matrix.initial_version }}
+          NOSCAPE_E2E_NEXT_VERSION: ${{ matrix.next_version }}
+          NOSCAPE_E2E_MANIFEST: ../${{ matrix.context }}/noscape-manifest.json
+        run: python -m pytest -q tests/integration_docker_e2e.py
