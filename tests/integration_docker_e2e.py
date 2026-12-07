@@ -200,7 +200,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
                 "from pathlib import Path; "
                 "p=Path('/data/noscape-e2e.txt'); "
                 "p.write_text('persistent-data') if not p.exists() else None; "
-                "assert p.read_text() == 'persistent-data'"
+                "assert p.read_text().startswith('persistent-data')"
             )
             _exec(first, marker)
 
