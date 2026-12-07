@@ -1,0 +1,95 @@
+"""Validated metadata contract for installable Noscape bots."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+_VERSION_PATTERN = r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$"
+_BOT_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{1,62}$"
+
+
+class BotEnvironmentVariable(BaseModel):
+    """A runtime setting requested by a bot; secret values are never in manifests."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")
+    required: bool = True
+    secret: bool = False
+    description: str | None = Field(default=None, max_length=240)
+    default: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_secret_default(self) -> BotEnvironmentVariable:
+        if self.secret and self.default is not None:
+            raise ValueError("Secret environment variables cannot define a default")
+        return self
+
+
+class BotVolume(BaseModel):
+    """A named Docker volume mounted inside the bot; host bind mounts are forbidden."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,62}$")
+    target: str = Field(min_length=2, max_length=200)
+    read_only: bool = False
+
+    @field_validator("target")
+    @classmethod
+    def validate_target(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        forbidden = ("/proc", "/sys", "/dev", "/run", "/var/run", "/etc")
+        if (
+            not path.is_absolute()
+            or value == "/"
+            or ".." in path.parts
+            or any(value == root or value.startswith(f"{root}/") for root in forbidden)
+        ):
+            raise ValueError("Volume target must be a safe absolute container path")
+        return value
+
+
+class BotManifest(BaseModel):
+    """The declarative, security-constrained install contract for one bot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    manifest_version: Literal[1] = 1
+    bot_id: str = Field(pattern=_BOT_ID_PATTERN)
+    name: str = Field(min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+    version: str = Field(pattern=_VERSION_PATTERN)
+    image: str = Field(min_length=1, max_length=255)
+    min_core_version: str = Field(default="0.1.0", pattern=_VERSION_PATTERN)
+    environment: list[BotEnvironmentVariable] = Field(default_factory=list)
+    volumes: list[BotVolume] = Field(default_factory=list)
+
+    @field_validator("image")
+    @classmethod
+    def validate_image(cls, value: str) -> str:
+        if not value.startswith("ghcr.io/vzsca/") or "@" in value:
+            raise ValueError("Bot images must come from the ghcr.io/vzsca namespace")
+        return value
+
+    @model_validator(mode="after")
+    def validate_manifest(self) -> BotManifest:
+        expected_image = f"ghcr.io/vzsca/{self.bot_id}:{self.version}"
+        if self.image != expected_image:
+            raise ValueError("Image must match the bot ID and immutable manifest version")
+
+        environment_names = [item.name for item in self.environment]
+        if len(environment_names) != len(set(environment_names)):
+            raise ValueError("Environment variable names must be unique")
+
+        volume_names = [item.name for item in self.volumes]
+        volume_targets = [item.target for item in self.volumes]
+        if len(volume_names) != len(set(volume_names)):
+            raise ValueError("Volume names must be unique")
+        if len(volume_targets) != len(set(volume_targets)):
+            raise ValueError("Volume targets must be unique")
+        return self

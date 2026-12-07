@@ -1,43 +1,48 @@
-# Noscape bot integration contract (draft v0)
+# Noscape bot integration contract
 
-This document defines the first shared conventions for bots that will be managed by Noscape Launcher. It is a draft and will be validated against v-bot and .exe before being treated as stable.
+This document defines the first shared contract for bots managed by Noscape Launcher.
 
-## Container ownership labels
+## Runtime requirements
 
-Every managed bot container must include:
+- The bot runs as the container's foreground process.
+- Logs are written to stdout/stderr.
+- A fatal startup/runtime error exits with a non-zero status.
+- Runtime configuration is supplied by the launcher; secrets must not be baked into images.
+- Persistent bot data is stored in declared container paths.
+- Running as a non-root user is strongly recommended.
+- A bot must not require access to the Docker socket or privileged container mode.
 
-| Label | Required | Meaning |
-| --- | --- | --- |
-| io.noscape.managed | yes | Must be the literal value true |
-| io.noscape.bot-id | yes | Stable machine identifier, e.g. v-bot |
-| io.noscape.bot-version | recommended | Application version represented by the image |
+## Image and release identity
 
-The Core must not manage containers without the ownership label.
+- Images are published under `ghcr.io/vzsca/<repository>`.
+- Every released version gets an immutable semantic-version tag.
+- The manifest image reference must match its bot ID and version exactly.
+- The launcher will resolve and pin an image digest before deployment; mutable tags such as `latest` are not accepted as manifest versions.
 
-## Runtime expectations
+## Manifest format
 
-- The bot starts as the container's foreground process; no daemonizing or detached child process.
-- The process writes operational logs to stdout/stderr.
-- The process exits with a meaningful non-zero status on unrecoverable startup failure.
-- Runtime configuration is supplied at deployment time, never baked into the image.
-- Persistent state is written only under the declared data directory (initial convention: /data).
-- The image runs as a non-root user wherever the bot's dependencies allow it.
-- A bot must remain runnable with Docker Compose or docker run without Noscape Launcher.
+Each installable bot is described by one JSON manifest in the Core's local manifest directory (default: `./manifests`; override with `NOSCAPE_MANIFEST_DIR`).
 
-## Image conventions
+A manifest declares:
 
-- Images are published to GHCR under ghcr.io/vzsca/<repository>.
-- Every release receives an immutable version tag (for example 1.0.0).
-- The launcher should resolve and pin the image digest when deploying/updating.
-- The mutable latest tag may be published for convenience but must not be used as the update source of truth.
+- `manifest_version`: currently `1`.
+- `bot_id`, `name`, `description`, `version` and `image`.
+- `min_core_version`: the minimum compatible Core version.
+- `environment`: names and metadata for runtime settings; secret values are entered separately and never stored in the manifest.
+- `volumes`: named Docker volumes and their container mount targets.
 
-## Configuration and secrets
+The first manifest schema deliberately does not support arbitrary commands, host bind mounts, port publishing, privileged mode, host networking, or Docker socket mounts. Those capabilities would expand the host attack surface and require a separate security design.
 
-- Each bot owns its own configuration schema and secret set.
-- Secrets are injected at runtime and must never be committed, logged, copied into a support bundle, or included in image layers.
-- The launcher stores bot data and configuration separately from the replaceable container.
-- Updating or recreating a container must preserve declared persistent volumes.
+## Ownership labels
 
-## Lifecycle
+Every container created by Noscape must carry:
 
-The Core owns container lifecycle operations. Bot-specific commands and application configuration remain the responsibility of each bot. The launcher UI must not need to understand Discord.py internals or import bot code.
+- `io.noscape.managed=true`
+- `io.noscape.bot-id=<bot_id>`
+- `io.noscape.bot-version=<version>`
+
+The Core only discovers and controls containers carrying the managed label.
+
+## Installation and updates
+
+Installation, update and rollback are not implemented yet. The intended update flow is to resolve a trusted release, pull and pin its image digest, preserve named volumes and runtime configuration, replace the container, verify health, and retain the previous deployment for rollback.

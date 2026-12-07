@@ -1,0 +1,69 @@
+import pytest
+from pydantic import ValidationError
+
+from noscape_core.manifest import BotManifest, BotVolume
+
+
+def valid_manifest(**overrides):
+    data = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_manifest_accepts_a_pinned_ghcr_image():
+    manifest = BotManifest.model_validate(valid_manifest())
+
+    assert manifest.image == "ghcr.io/vzsca/sample-bot:1.2.3"
+    assert manifest.manifest_version == 1
+
+
+def test_manifest_rejects_an_image_outside_the_owned_namespace():
+    data = valid_manifest(image="docker.io/example/sample-bot:1.2.3")
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)
+
+
+def test_manifest_requires_image_to_match_id_and_version():
+    data = valid_manifest(image="ghcr.io/vzsca/sample-bot:latest")
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)
+
+
+def test_manifest_rejects_duplicate_environment_names():
+    data = valid_manifest(
+        environment=[
+            {"name": "DISCORD_TOKEN", "secret": True},
+            {"name": "DISCORD_TOKEN", "secret": True},
+        ]
+    )
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)
+
+
+def test_secret_environment_variable_cannot_have_a_default():
+    data = valid_manifest(
+        environment=[{"name": "DISCORD_TOKEN", "secret": True, "default": "not-a-secret"}]
+    )
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)
+
+
+def test_volume_target_rejects_host_sensitive_paths_and_traversal():
+    for target in ("/", "/var/run/docker.sock", "/etc/config", "/data/../secrets"):
+        with pytest.raises(ValidationError):
+            BotVolume(name="data", target=target)
+
+
+def test_volume_target_accepts_a_normal_container_path():
+    volume = BotVolume(name="data", target="/data")
+
+    assert volume.target == "/data"
