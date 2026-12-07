@@ -4,7 +4,7 @@ A self-hostable control plane for managing independent Dockerized services and b
 
 ## Project status
 
-**Early development — Core foundation.** The repository is being bootstrapped. No production deployment or bot integration is available yet.
+**Early development — Core API foundation.** The Docker management, manifest catalogue, installation, update, rollback, deployment history and optional healthcheck workflows are implemented. Bot integrations and the graphical launcher UI are not yet available.
 
 ## Planned architecture
 
@@ -25,8 +25,8 @@ A self-hostable control plane for managing independent Dockerized services and b
 
 ## Planned milestones
 
-1. Core API and Docker runtime abstraction.
-2. Adapt v-bot and .exe to the Core contract.
+1. Stabilize the Core API, Docker runtime and deployment workflows.
+2. Adapt v-bot and .exe to the Core contract on separate branches.
 3. Complete the launcher UI and operational workflows.
 4. Add the content bot and publish versioned images/releases.
 
