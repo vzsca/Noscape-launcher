@@ -63,13 +63,21 @@ class BotDeploymentService:
             volumes: dict[str, dict[str, str | bool]] = {}
             for volume in manifest.volumes:
                 volume_name = f"noscape-{manifest.bot_id}-{volume.name}"
-                self.client.volumes.create(
+                docker_volume = self.client.volumes.create(
                     name=volume_name,
                     labels={
                         MANAGED_LABEL: "true",
                         BOT_ID_LABEL: manifest.bot_id,
                     },
                 )
+                volume_labels = (docker_volume.attrs or {}).get("Labels") or {}
+                if (
+                    volume_labels.get(MANAGED_LABEL) != "true"
+                    or volume_labels.get(BOT_ID_LABEL) != manifest.bot_id
+                ):
+                    raise DockerOperationFailed(
+                        f"Named volume is not owned by bot {manifest.bot_id}: {volume_name}"
+                    )
                 volumes[volume_name] = {
                     "bind": volume.target,
                     "mode": "ro" if volume.read_only else "rw",

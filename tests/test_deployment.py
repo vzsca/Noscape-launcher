@@ -64,6 +64,18 @@ class FakeVolumes:
 
     def create(self, **kwargs):
         self.created.append(kwargs)
+        return type(
+            "FakeVolume",
+            (),
+            {
+                "attrs": {
+                    "Labels": {
+                        "io.noscape.managed": "true",
+                        "io.noscape.bot-id": kwargs["labels"]["io.noscape.bot-id"],
+                    }
+                }
+            },
+        )()
 
 
 class FakeImages:
@@ -160,3 +172,35 @@ def test_install_does_not_leave_a_failed_container_running():
         )
     assert failed.removed
 
+
+
+def test_install_rejects_preexisting_volume_not_owned_by_noscape():
+    docker = FakeDocker()
+
+    def create_unowned_volume(**kwargs):
+        return type("FakeVolume", (), {"attrs": {"Labels": {}}})()
+
+    docker.volumes.create = create_unowned_volume
+
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    with pytest.raises(DockerOperationFailed, match="not owned"):
+        BotDeploymentService(docker).install(
+            make_manifest(), {"DISCORD_TOKEN": "secret"}
+        )
+
+    assert docker.containers.created is None
+
+
+def test_install_requires_a_repository_digest():
+    docker = FakeDocker()
+    docker.api.inspect_image = lambda _image_id: {"RepoDigests": []}
+
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    with pytest.raises(DockerOperationFailed, match="digest"):
+        BotDeploymentService(docker).install(
+            make_manifest(), {"DISCORD_TOKEN": "secret"}
+        )
+
+    assert docker.containers.created is None

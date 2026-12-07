@@ -8,7 +8,7 @@ The first Core slice is deliberately small. It exposes health, discovery and lif
 io.noscape.managed=true
 ```
 
-The Core does not install images, create containers, edit bot configuration, update images, or provide a graphical interface yet. Those workflows will be added after the v-bot and .exe adaptations establish the shared bot contract.
+The Core now reads bot manifests and supports a controlled first installation. It does not yet update or roll back deployments, edit bot configuration after installation, or provide a graphical interface.
 
 ## Layers
 
@@ -36,11 +36,10 @@ Only containers with the Noscape management label can be operated on. This is an
 
 ## Planned next steps
 
-1. Add a bot manifest schema and persistent registry.
-2. Add controlled container creation from allow-listed image references and declared mounts/environment.
-3. Add GHCR release discovery and digest-pinned updates with data-preserving rollback.
-4. Adapt v-bot and .exe against the manifest and labels.
-5. Build the UI against the stable HTTP API.
+1. Add GHCR release discovery and digest-pinned updates with data-preserving rollback.
+2. Add persistent deployment state and safe configuration changes.
+3. Adapt v-bot and .exe against the manifest and labels.
+4. Build the UI against the stable HTTP API.
 
 ## Bot catalogue
 
