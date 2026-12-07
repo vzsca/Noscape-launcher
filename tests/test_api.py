@@ -130,3 +130,55 @@ def test_install_bot_endpoint(tmp_path):
 
     assert response.status_code == 201
     assert response.json()["image_digest"] == "sha256:abc123"
+
+
+class FakeReleaseClient:
+    def list_releases(self, repository, *, include_prereleases=False):
+        assert repository == "vzsca/sample-bot"
+        assert include_prereleases is False
+        return [{
+            "tag": "v1.3.0",
+            "version": "1.3.0",
+            "name": "Version 1.3.0",
+            "prerelease": False,
+            "published_at": "2026-12-01T10:00:00Z",
+            "html_url": "https://github.com/vzsca/sample-bot/releases/tag/v1.3.0",
+        }]
+
+
+def test_list_bot_releases_maps_github_tag_to_ghcr_image(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+        "release_repository": "vzsca/sample-bot",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        release_client_factory=FakeReleaseClient,
+    )
+
+    response = TestClient(app).get("/api/v1/bots/sample-bot/releases")
+
+    assert response.status_code == 200
+    assert response.json()[0]["tag"] == "v1.3.0"
+    assert response.json()[0]["image"] == "ghcr.io/vzsca/sample-bot:1.3.0"
+    assert response.json()[0]["current"] is False
+
+
+def test_list_bot_releases_requires_repository_configuration(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3",
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    client = TestClient(create_app(lambda: FakeRuntime(), lambda: ManifestRegistry(tmp_path)))
+
+    response = client.get("/api/v1/bots/sample-bot/releases")
+
+    assert response.status_code == 409
