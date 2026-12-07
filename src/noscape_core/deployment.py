@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
-from contextlib import contextmanager
 import threading
+from contextlib import contextmanager
+from typing import Any
 from uuid import uuid4
 
 from docker.errors import DockerException, ImageNotFound
