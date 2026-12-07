@@ -135,6 +135,19 @@ class DeploymentStore:
             ).fetchone()
         return self._serialize(row)
 
+    def get_previous(self, bot_id: str, current_container_id: str) -> dict[str, Any] | None:
+        """Return the newest retained deployment that is not currently active."""
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM deployment_history
+                WHERE bot_id = ? AND container_id != ?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (bot_id, current_container_id),
+            ).fetchone()
+        return self._serialize(row)
+
     def list_history(self, bot_id: str, limit: int = 20) -> list[dict[str, Any]]:
         bounded_limit = max(1, min(limit, 100))
         with self._connect() as connection:

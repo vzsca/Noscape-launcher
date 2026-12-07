@@ -1,19 +1,19 @@
-"""Controlled first-install workflow for manifest-declared bots."""
+"""Controlled installation, update and rollback workflows for Noscape bots."""
 
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from docker.errors import DockerException, ImageNotFound
 
 from noscape_core.docker_runtime import (
     BOT_ID_LABEL,
     MANAGED_LABEL,
+    ContainerNotFound,
     DockerOperationFailed,
-    DockerUnavailable,
 )
 from noscape_core.manifest import BotManifest
-
 
 BOT_VERSION_LABEL = "io.noscape.bot-version"
 IMAGE_DIGEST_LABEL = "io.noscape.image-digest"
@@ -21,6 +21,18 @@ IMAGE_DIGEST_LABEL = "io.noscape.image-digest"
 
 class BotAlreadyInstalled(RuntimeError):
     """A managed container already exists for this bot."""
+
+
+class BotNotInstalled(RuntimeError):
+    """No persisted deployment exists for this bot."""
+
+
+class NoRollbackAvailable(RuntimeError):
+    """No previous deployment is available for rollback."""
+
+
+class DeploymentStateUnavailable(RuntimeError):
+    """An operation requires the persistent deployment store."""
 
 
 class InvalidBotConfiguration(ValueError):
@@ -46,62 +58,16 @@ class BotDeploymentService:
             if existing:
                 raise BotAlreadyInstalled(manifest.bot_id)
 
-            image = self.client.images.pull(manifest.image)
-            image_id = image.id
-            image_info = self.client.api.inspect_image(image_id)
-            repo_digests = image_info.get("RepoDigests") or []
-            digest = next(
-                (
-                    item.rsplit("@", 1)[1]
-                    for item in repo_digests
-                    if item.startswith(manifest.image.rsplit(":", 1)[0] + "@")
-                ),
-                None,
-            )
-            if not digest:
-                raise DockerOperationFailed("Pulled image did not expose a verifiable digest")
-
-            volumes: dict[str, dict[str, str | bool]] = {}
-            for volume in manifest.volumes:
-                volume_name = f"noscape-{manifest.bot_id}-{volume.name}"
-                docker_volume = self.client.volumes.create(
-                    name=volume_name,
-                    labels={
-                        MANAGED_LABEL: "true",
-                        BOT_ID_LABEL: manifest.bot_id,
-                    },
-                )
-                volume_labels = (docker_volume.attrs or {}).get("Labels") or {}
-                if (
-                    volume_labels.get(MANAGED_LABEL) != "true"
-                    or volume_labels.get(BOT_ID_LABEL) != manifest.bot_id
-                ):
-                    raise DockerOperationFailed(
-                        f"Named volume is not owned by bot {manifest.bot_id}: {volume_name}"
-                    )
-                volumes[volume_name] = {
-                    "bind": volume.target,
-                    "mode": "ro" if volume.read_only else "rw",
-                }
-
-            labels = {
-                MANAGED_LABEL: "true",
-                BOT_ID_LABEL: manifest.bot_id,
-                BOT_VERSION_LABEL: manifest.version,
-                IMAGE_DIGEST_LABEL: digest,
-            }
+            image_id, digest = self._pull_image(manifest)
+            volumes = self._create_volumes(manifest)
             container = self.client.containers.create(
                 image=image_id,
                 name=f"noscape-{manifest.bot_id}",
                 detach=True,
                 environment=environment,
                 volumes=volumes,
-                labels=labels,
-                restart_policy={"Name": "unless-stopped"},
-                init=True,
-                security_opt=["no-new-privileges:true"],
-                cap_drop=["ALL"],
-                pids_limit=256,
+                labels=self._labels(manifest, digest),
+                **self._security_options(),
             )
             try:
                 container.start()
@@ -111,39 +77,287 @@ class BotDeploymentService:
                     "Bot container was created but failed to start"
                 ) from exc
 
-            if self.state_store is not None:
-                try:
-                    self.state_store.record_deployment(
-                        bot_id=manifest.bot_id,
-                        container_id=container.id,
-                        container_name=container.name,
-                        version=manifest.version,
-                        image=manifest.image,
-                        image_digest=digest,
-                        volume_names=list(volumes),
-                        status="running",
-                        action="install",
-                    )
-                except Exception as exc:
-                    container.remove(force=True)
-                    raise DockerOperationFailed(
-                        "Deployment state could not be saved; the new container was removed"
-                    ) from exc
-
-            return {
-                "bot_id": manifest.bot_id,
-                "container_id": container.id,
-                "name": container.name,
-                "version": manifest.version,
-                "image_digest": digest,
-                "state": "running",
-            }
+            self._record_state(
+                manifest, container, digest, list(volumes), action="install"
+            )
+            return self._result(manifest, container, digest)
         except (BotAlreadyInstalled, InvalidBotConfiguration, DockerOperationFailed):
             raise
         except ImageNotFound as exc:
             raise DockerOperationFailed(f"Bot image not found: {manifest.image}") from exc
         except DockerException as exc:
-            raise DockerUnavailable("Docker deployment operation failed") from exc
+            raise DockerOperationFailed("Docker deployment operation failed") from exc
+
+    def update(
+        self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        """Replace the running version while retaining the stopped previous container."""
+        store = self._require_store()
+        current = store.get_current(manifest.bot_id)
+        if current is None:
+            raise BotNotInstalled(manifest.bot_id)
+        if current["version"] == manifest.version:
+            raise DockerOperationFailed("The requested bot version is already installed")
+
+        candidate = None
+        old_container = None
+        old_was_stopped = False
+        try:
+            old_container = self._get_owned_container(current["container_id"], manifest.bot_id)
+            environment = self._updated_environment(
+                manifest, old_container, supplied_environment or {}
+            )
+            volumes = self._reuse_volumes(manifest, old_container)
+            image_id, digest = self._pull_image(manifest)
+            candidate = self.client.containers.create(
+                image=image_id,
+                name=f"noscape-{manifest.bot_id}-{manifest.version}-{uuid4().hex[:8]}",
+                detach=True,
+                environment=environment,
+                volumes=volumes,
+                labels=self._labels(manifest, digest),
+                **self._security_options(),
+            )
+
+            old_container.reload()
+            if self._status(old_container) == "running":
+                old_container.stop(timeout=10)
+                old_was_stopped = True
+
+            candidate.start()
+            candidate.reload()
+            if self._status(candidate) != "running":
+                raise DockerOperationFailed("Updated bot did not reach running state")
+
+            self._record_state(
+                manifest, candidate, digest, list(volumes), action="update"
+            )
+            return self._result(manifest, candidate, digest)
+        except Exception as exc:
+            if candidate is not None:
+                try:
+                    candidate.remove(force=True)
+                except Exception:
+                    pass
+            if old_container is not None and old_was_stopped:
+                try:
+                    old_container.start()
+                    old_container.reload()
+                except Exception as restore_exc:
+                    raise DockerOperationFailed(
+                        "Update failed and the previous bot could not be restarted"
+                    ) from restore_exc
+            if isinstance(exc, (BotNotInstalled, InvalidBotConfiguration, DockerOperationFailed)):
+                raise
+            if isinstance(exc, DockerException):
+                raise DockerOperationFailed("Docker update operation failed") from exc
+            raise DockerOperationFailed("Bot update failed; previous version restored") from exc
+
+    def rollback(self, bot_id: str) -> dict[str, str]:
+        """Reactivate the most recent retained deployment for a bot."""
+        store = self._require_store()
+        current = store.get_current(bot_id)
+        if current is None:
+            raise BotNotInstalled(bot_id)
+        previous = store.get_previous(bot_id, current["container_id"])
+        if previous is None:
+            raise NoRollbackAvailable(bot_id)
+
+        current_container = None
+        previous_container = None
+        current_was_stopped = False
+        try:
+            current_container = self._get_owned_container(current["container_id"], bot_id)
+            previous_container = self._get_owned_container(previous["container_id"], bot_id)
+            previous_container.reload()
+            if self._status(previous_container) == "running":
+                raise DockerOperationFailed("Previous deployment is unexpectedly running")
+
+            current_container.reload()
+            if self._status(current_container) == "running":
+                current_container.stop(timeout=10)
+                current_was_stopped = True
+
+            previous_container.start()
+            previous_container.reload()
+            if self._status(previous_container) != "running":
+                raise DockerOperationFailed("Previous bot did not reach running state")
+
+            store.record_deployment(
+                bot_id=bot_id,
+                container_id=previous["container_id"],
+                container_name=previous["container_name"],
+                version=previous["version"],
+                image=previous["image"],
+                image_digest=previous["image_digest"],
+                volume_names=previous["volume_names"],
+                status="running",
+                action="rollback",
+            )
+            return {
+                "bot_id": bot_id,
+                "container_id": previous["container_id"],
+                "name": previous["container_name"],
+                "version": previous["version"],
+                "image_digest": previous["image_digest"],
+                "state": "running",
+            }
+        except Exception as exc:
+            if previous_container is not None:
+                try:
+                    previous_container.stop(timeout=10)
+                except Exception:
+                    pass
+            if current_container is not None and current_was_stopped:
+                try:
+                    current_container.start()
+                    current_container.reload()
+                except Exception as restore_exc:
+                    raise DockerOperationFailed(
+                        "Rollback failed and the current bot could not be restarted"
+                    ) from restore_exc
+            if isinstance(exc, (BotNotInstalled, NoRollbackAvailable, DockerOperationFailed)):
+                raise
+            if isinstance(exc, DockerException):
+                raise DockerOperationFailed("Docker rollback operation failed") from exc
+            raise DockerOperationFailed("Rollback failed; current version restored") from exc
+
+    def _require_store(self) -> Any:
+        if self.state_store is None:
+            raise DeploymentStateUnavailable("Persistent deployment state is required")
+        return self.state_store
+
+    def _record_state(
+        self,
+        manifest: BotManifest,
+        container: Any,
+        digest: str,
+        volume_names: list[str],
+        *,
+        action: str,
+    ) -> None:
+        if self.state_store is None:
+            return
+        try:
+            self.state_store.record_deployment(
+                bot_id=manifest.bot_id,
+                container_id=container.id,
+                container_name=container.name,
+                version=manifest.version,
+                image=manifest.image,
+                image_digest=digest,
+                volume_names=volume_names,
+                status="running",
+                action=action,
+            )
+        except Exception as exc:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+            raise DockerOperationFailed(
+                "Deployment state could not be saved; the new container was removed"
+            ) from exc
+
+    def _pull_image(self, manifest: BotManifest) -> tuple[str, str]:
+        image = self.client.images.pull(manifest.image)
+        image_id = image.id
+        image_info = self.client.api.inspect_image(image_id)
+        repo_name = manifest.image.rsplit(":", 1)[0]
+        digest = next(
+            (
+                item.rsplit("@", 1)[1]
+                for item in image_info.get("RepoDigests") or []
+                if item.startswith(repo_name + "@")
+            ),
+            None,
+        )
+        if not digest:
+            raise DockerOperationFailed("Pulled image did not expose a verifiable digest")
+        return image_id, digest
+
+    def _create_volumes(self, manifest: BotManifest) -> dict[str, dict[str, str | bool]]:
+        volumes: dict[str, dict[str, str | bool]] = {}
+        for volume in manifest.volumes:
+            volume_name = f"noscape-{manifest.bot_id}-{volume.name}"
+            docker_volume = self.client.volumes.create(
+                name=volume_name,
+                labels={MANAGED_LABEL: "true", BOT_ID_LABEL: manifest.bot_id},
+            )
+            self._verify_volume(docker_volume, volume_name, manifest.bot_id)
+            volumes[volume_name] = {
+                "bind": volume.target,
+                "mode": "ro" if volume.read_only else "rw",
+            }
+        return volumes
+
+    def _reuse_volumes(self, manifest: BotManifest, container: Any) -> dict[str, dict[str, str | bool]]:
+        attrs = container.attrs or {}
+        mounts = attrs.get("Mounts") or []
+        expected = {
+            f"noscape-{manifest.bot_id}-{volume.name}": volume
+            for volume in manifest.volumes
+        }
+        actual = {
+            mount.get("Name"): mount
+            for mount in mounts
+            if mount.get("Type") == "volume" and mount.get("Name")
+        }
+        if set(actual) != set(expected):
+            raise DockerOperationFailed(
+                "Bot volume definitions changed; automatic update is blocked to protect data"
+            )
+
+        volumes: dict[str, dict[str, str | bool]] = {}
+        for name, volume in expected.items():
+            mount = actual[name]
+            if (
+                mount.get("Destination") != volume.target
+                or bool(mount.get("RW")) == volume.read_only
+            ):
+                raise DockerOperationFailed(
+                    "Bot volume mount changed; automatic update is blocked to protect data"
+                )
+            docker_volume = self.client.volumes.get(name)
+            self._verify_volume(docker_volume, name, manifest.bot_id)
+            volumes[name] = {
+                "bind": volume.target,
+                "mode": "ro" if volume.read_only else "rw",
+            }
+        return volumes
+
+    @staticmethod
+    def _verify_volume(volume: Any, name: str, bot_id: str) -> None:
+        labels = (volume.attrs or {}).get("Labels") or {}
+        if labels.get(MANAGED_LABEL) != "true" or labels.get(BOT_ID_LABEL) != bot_id:
+            raise DockerOperationFailed(f"Named volume is not owned by bot {bot_id}: {name}")
+
+    def _get_owned_container(self, container_id: str, bot_id: str) -> Any:
+        try:
+            container = self.client.containers.get(container_id)
+        except DockerException as exc:
+            raise ContainerNotFound(container_id) from exc
+        labels = getattr(container, "labels", None) or (
+            (container.attrs or {}).get("Config", {}).get("Labels") or {}
+        )
+        if labels.get(MANAGED_LABEL) != "true" or labels.get(BOT_ID_LABEL) != bot_id:
+            raise DockerOperationFailed("Deployment container ownership validation failed")
+        return container
+
+    @staticmethod
+    def _updated_environment(
+        manifest: BotManifest, container: Any, supplied: dict[str, str]
+    ) -> dict[str, str]:
+        declared = {item.name for item in manifest.environment}
+        existing: dict[str, str] = {}
+        raw_environment = ((container.attrs or {}).get("Config") or {}).get("Env") or []
+        for entry in raw_environment:
+            if isinstance(entry, str) and "=" in entry:
+                name, value = entry.split("=", 1)
+                if name in declared:
+                    existing[name] = value
+        existing.update(supplied)
+        return BotDeploymentService._validate_environment(manifest, existing)
 
     @staticmethod
     def _validate_environment(
@@ -167,3 +381,39 @@ class BotDeploymentService:
                 raise InvalidBotConfiguration(f"Setting must be a string: {name}")
             result[name] = value
         return result
+
+    @staticmethod
+    def _labels(manifest: BotManifest, digest: str) -> dict[str, str]:
+        return {
+            MANAGED_LABEL: "true",
+            BOT_ID_LABEL: manifest.bot_id,
+            BOT_VERSION_LABEL: manifest.version,
+            IMAGE_DIGEST_LABEL: digest,
+        }
+
+    @staticmethod
+    def _security_options() -> dict[str, Any]:
+        return {
+            "restart_policy": {"Name": "unless-stopped"},
+            "init": True,
+            "security_opt": ["no-new-privileges:true"],
+            "cap_drop": ["ALL"],
+            "pids_limit": 256,
+        }
+
+    @staticmethod
+    def _status(container: Any) -> str:
+        return (container.attrs or {}).get("State", {}).get(
+            "Status", getattr(container, "status", "unknown")
+        )
+
+    @staticmethod
+    def _result(manifest: BotManifest, container: Any, digest: str) -> dict[str, str]:
+        return {
+            "bot_id": manifest.bot_id,
+            "container_id": container.id,
+            "name": container.name,
+            "version": manifest.version,
+            "image_digest": digest,
+            "state": "running",
+        }
