@@ -14,7 +14,10 @@ from noscape_core.state_store import DeploymentStore
 from noscape_core.deployment import (
     BotAlreadyInstalled,
     BotDeploymentService,
+    BotNotInstalled,
+    DeploymentStateUnavailable,
     InvalidBotConfiguration,
+    NoRollbackAvailable,
 )
 from noscape_core.docker_runtime import (
     ContainerNotFound,
@@ -31,6 +34,7 @@ from noscape_core.schemas import (
     ContainerLogsResponse,
     BotInstallRequest,
     BotInstallResponse,
+    BotUpdateRequest,
     ContainerSummary,
     HealthResponse,
 )
@@ -72,6 +76,18 @@ def create_app(
     @app.exception_handler(BotAlreadyInstalled)
     async def bot_already_installed_handler(_request: Request, exc: BotAlreadyInstalled):
         return JSONResponse(status_code=409, content={"detail": f"Bot already installed: {exc}"})
+
+    @app.exception_handler(BotNotInstalled)
+    async def bot_not_installed_handler(_request: Request, exc: BotNotInstalled):
+        return JSONResponse(status_code=404, content={"detail": f"Bot not installed: {exc}"})
+
+    @app.exception_handler(NoRollbackAvailable)
+    async def no_rollback_handler(_request: Request, exc: NoRollbackAvailable):
+        return JSONResponse(status_code=409, content={"detail": f"No rollback available: {exc}"})
+
+    @app.exception_handler(DeploymentStateUnavailable)
+    async def deployment_state_handler(_request: Request, exc: DeploymentStateUnavailable):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
 
     @app.exception_handler(InvalidBotConfiguration)
     async def invalid_bot_configuration_handler(_request: Request, exc: InvalidBotConfiguration):
@@ -117,6 +133,13 @@ def create_app(
     async def release_provider_handler(_request: Request, exc: ReleaseProviderError):
         return JSONResponse(status_code=502, content={"detail": str(exc)})
 
+    def deployment_service(request: Request) -> BotDeploymentService:
+        if deployment_factory is not None:
+            return deployment_factory(runtime(request))
+        return BotDeploymentService(
+            runtime(request)._get_client(), request.app.state.state_store_factory()
+        )
+
     @app.get("/api/v1/bots", response_model=list[BotManifest], tags=["bots"])
     def list_bots(request: Request) -> list[BotManifest]:
         return registry(request).list()
@@ -131,14 +154,7 @@ def create_app(
         bot_id: str, payload: BotInstallRequest, request: Request
     ) -> BotInstallResponse:
         manifest = registry(request).get(bot_id)
-        service = (
-            deployment_factory(runtime(request))
-            if deployment_factory is not None
-            else BotDeploymentService(
-                runtime(request)._get_client(), request.app.state.state_store_factory()
-            )
-        )
-        result = service.install(manifest, payload.environment)
+        result = deployment_service(request).install(manifest, payload.environment)
         return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}/releases", tags=["bots"])
@@ -156,6 +172,44 @@ def create_app(
             release["image"] = "ghcr.io/vzsca/" + bot_id + ":" + release["version"]
             release["current"] = release["version"] == manifest.version
         return releases
+
+    @app.post(
+        "/api/v1/bots/{bot_id}/update",
+        response_model=BotInstallResponse,
+        tags=["bots"],
+    )
+    def update_bot(bot_id: str, payload: BotUpdateRequest, request: Request):
+        manifest = registry(request).get(bot_id)
+        if manifest.release_repository is None:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "No release_repository configured for this bot"},
+            )
+        releases = request.app.state.release_client_factory().list_releases(
+            manifest.release_repository
+        )
+        if not any(item["version"] == payload.version for item in releases):
+            return JSONResponse(
+                status_code=404,
+                content={"detail": f"Published stable release not found: {payload.version}"},
+            )
+        target_manifest = manifest.model_copy(
+            update={
+                "version": payload.version,
+                "image": f"ghcr.io/vzsca/{bot_id}:{payload.version}",
+            }
+        )
+        result = deployment_service(request).update(target_manifest, payload.environment)
+        return BotInstallResponse(**result)
+
+    @app.post(
+        "/api/v1/bots/{bot_id}/rollback",
+        response_model=BotInstallResponse,
+        tags=["bots"],
+    )
+    def rollback_bot(bot_id: str, request: Request):
+        result = deployment_service(request).rollback(bot_id)
+        return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}", response_model=BotManifest, tags=["bots"])
     def get_bot(bot_id: str, request: Request) -> BotManifest:

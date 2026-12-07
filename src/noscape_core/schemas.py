@@ -48,3 +48,10 @@ class BotInstallResponse(BaseModel):
     version: str
     image_digest: str
     state: str
+
+
+class BotUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = Field(pattern=r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$")
+    environment: dict[str, str] = Field(default_factory=dict)
