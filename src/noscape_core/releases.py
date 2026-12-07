@@ -86,6 +86,7 @@ class GitHubReleaseClient:
                     "tag": tag,
                     "version": version,
                     "name": item.get("name") or tag,
+                    "body": item.get("body") or "",
                     "prerelease": prerelease,
                     "published_at": item.get("published_at"),
                     "html_url": item.get("html_url"),
