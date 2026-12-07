@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 
 from noscape_core import __version__
@@ -48,7 +49,10 @@ def create_app(runtime_factory: Callable[[], DockerRuntime] = DockerRuntime) -> 
 
     @app.exception_handler(ContainerNotManaged)
     async def container_not_managed_handler(_request: Request, exc: ContainerNotManaged):
-        return JSONResponse(status_code=403, content={"detail": f"Container is not managed by Noscape: {exc}"})
+        return JSONResponse(
+            status_code=403,
+            content={"detail": f"Container is not managed by Noscape: {exc}"},
+        )
 
     @app.exception_handler(DockerOperationFailed)
     async def docker_operation_handler(_request: Request, exc: DockerOperationFailed):
@@ -99,7 +103,7 @@ def create_app(runtime_factory: Callable[[], DockerRuntime] = DockerRuntime) -> 
     def container_logs(
         container_id: str,
         request: Request,
-        tail: int = Query(default=200, ge=1, le=1000),
+        tail: Annotated[int, Query(ge=1, le=1000)] = 200,
     ):
         return runtime(request).logs(container_id, tail=tail)
 

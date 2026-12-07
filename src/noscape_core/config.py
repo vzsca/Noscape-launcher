@@ -14,7 +14,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        host = os.getenv("NOSCAPE_HOST", "127.0.0.1").strip()
+        host = os.getenv("NOSCAPE_HOST", "127.0.0.1").strip().lower()
         try:
             port = int(os.getenv("NOSCAPE_PORT", "8765"))
         except ValueError as exc:
@@ -22,8 +22,10 @@ class Settings:
 
         if not 1 <= port <= 65535:
             raise ValueError("NOSCAPE_PORT must be between 1 and 65535")
-        if not host:
-            raise ValueError("NOSCAPE_HOST cannot be empty")
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(
+                "NOSCAPE_HOST must be loopback-only until API authentication is implemented"
+            )
 
         return cls(
             host=host,
