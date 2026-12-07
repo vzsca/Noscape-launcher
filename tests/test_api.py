@@ -166,10 +166,23 @@ def test_list_bot_releases_maps_github_tag_to_ghcr_image(tmp_path):
         "release_repository": "vzsca/sample-bot",
     }
     (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="container-13",
+        container_name="noscape-sample-bot-1.3.0",
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+        image_digest="sha256:abc123",
+        volume_names=[],
+    )
     app = create_app(
         lambda: FakeRuntime(),
         lambda: ManifestRegistry(tmp_path),
         release_client_factory=FakeReleaseClient,
+        state_store_factory=lambda: store,
     )
 
     response = TestClient(app).get("/api/v1/bots/sample-bot/releases")
@@ -177,7 +190,7 @@ def test_list_bot_releases_maps_github_tag_to_ghcr_image(tmp_path):
     assert response.status_code == 200
     assert response.json()[0]["tag"] == "v1.3.0"
     assert response.json()[0]["image"] == "ghcr.io/vzsca/sample-bot:1.3.0"
-    assert response.json()[0]["current"] is False
+    assert response.json()[0]["current"] is True
 
 
 def test_list_bot_releases_requires_repository_configuration(tmp_path):
