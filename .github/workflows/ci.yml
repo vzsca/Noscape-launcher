@@ -28,5 +28,13 @@ jobs:
       - name: Lint
         run: ruff check .
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check UI JavaScript syntax
+        run: node --check src/noscape_ui/static/app.js
+
       - name: Test
         run: pytest -q
