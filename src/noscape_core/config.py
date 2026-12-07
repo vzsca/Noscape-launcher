@@ -13,7 +13,7 @@ class Settings:
     log_level: str = "info"
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         host = os.getenv("NOSCAPE_HOST", "127.0.0.1").strip().lower()
         try:
             port = int(os.getenv("NOSCAPE_PORT", "8765"))
