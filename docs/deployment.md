@@ -6,6 +6,8 @@ The first deployment implementation installs one manifest-approved bot at a time
 
 `POST /api/v1/bots/{bot_id}/install`
 
+`POST /api/v1/bots/{bot_id}/configuration`
+
 Request body:
 
 ```json
@@ -31,6 +33,19 @@ Only environment variables declared by the manifest are accepted. Required value
 - If the container fails to start, remove that container. Created named volumes are retained for diagnosis/retry.
 
 The Core persists current deployment metadata and an append-only deployment history in SQLite (default `./data/noscape.db`, configurable with `NOSCAPE_STATE_DB`). The database contains bot/container identifiers, version, image digest, named volume references and status. Runtime environment values, including secrets, are deliberately excluded. If the state write fails after a container starts, the new container is removed rather than leaving an untracked deployment.
+
+## Configuration changes
+
+The local UI can replace selected runtime environment values after installation through
+`POST /api/v1/bots/{bot_id}/configuration`. The request uses the same `environment`
+object as installation. At least one value must be supplied; omitted values are retained
+from the current container, including secrets. The API never returns these values.
+
+A configuration-only change recreates the container using the exact image ID and digest
+already deployed; it does not pull a potentially changed tag. The existing named volumes
+are reused, and the previous container is retained for rollback. The configuration change
+is recorded in deployment history as an update. Docker administrators can still inspect
+runtime environment values through the Docker Engine API.
 
 ## Update and rollback
 
