@@ -45,7 +45,7 @@ See [docs/ui.md](docs/ui.md) for UI operation and [docs/deployment.md](docs/depl
 
 ## Included bot manifests
 
-The initial catalogue is stored in `manifests/`. These files are copies of the bot adapter manifests and are validated by the Core before they are exposed to the UI. Keep them synchronized with the corresponding bot repositories.
+The catalogue is stored in `manifests/`. Each JSON file is validated by the Core before it is exposed to the UI. A manifest may set `installable: false` with an `availability_note` while a bot's first container release is pending; the UI displays the status and the API refuses installation until the release is available. Keep manifests synchronized with the corresponding bot repositories. `noscape-bot-3` is currently listed as pending its first GHCR release.
 
 ## Project layout
 
