@@ -258,12 +258,14 @@ class StatefulContainers:
     def __init__(self, current):
         self.items = {current.id: current}
         self.created = None
+        self.kwargs = None
         self.fail_candidate_start = False
 
     def get(self, container_id):
         return self.items[container_id]
 
     def create(self, **kwargs):
+        self.kwargs = kwargs
         mounts = [
             {
                 "Type": "volume",
@@ -390,7 +392,7 @@ def test_configuration_update_reuses_installed_image_and_preserves_unchanged_val
     )
 
     assert updated["version"] == "1.2.3"
-    assert docker.containers.created.kwargs["image"] == "sha256:existing-image-id"
+    assert docker.containers.kwargs["image"] == "sha256:existing-image-id"
     assert not hasattr(docker.images, "pulled")
     assert docker.containers.created.attrs["Config"]["Env"] == [
         "DISCORD_TOKEN=existing-secret",
