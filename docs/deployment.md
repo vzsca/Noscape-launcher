@@ -31,3 +31,9 @@ Only environment variables declared by the manifest are accepted. Required value
 - If the container fails to start, remove that container. Created named volumes are retained for diagnosis/retry.
 
 This is an initial installation slice. Updates, rollback, secrets-at-rest encryption, and persistent deployment state are not implemented yet.
+
+## API behavior
+
+The Core exposes the installation workflow at `POST /api/v1/bots/{bot_id}/install`. It returns HTTP 201 with the container ID, deployed version and resolved image digest. A missing bot returns 404, an already-installed bot returns 409, invalid environment input returns 422, and Docker deployment failures return 502 or 503 depending on whether the Engine is reachable.
+
+The endpoint accepts only the `environment` object defined by `BotInstallRequest`. Secret values are passed to Docker at container creation and are not copied into the response or manifest catalogue.
