@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 
 import docker
-import pytest
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
@@ -54,7 +53,6 @@ def _exec(container, code: str) -> str:
     return output
 
 
-@pytest.mark.integration
 def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_path):
     bot_id = os.environ["NOSCAPE_E2E_BOT_ID"]
     initial_version = os.environ["NOSCAPE_E2E_INITIAL_VERSION"]
@@ -74,7 +72,6 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
 
     client = docker.from_env(timeout=20)
     client.ping()
-    original_pull = client.images.pull
     original_inspect_image = client.api.inspect_image
 
     def pull_local(reference: str, *args, **kwargs):
