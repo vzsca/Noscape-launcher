@@ -23,6 +23,7 @@ from noscape_core.docker_runtime import (
 )
 from noscape_core.manifest import BotManifest
 from noscape_core.registry import ManifestNotFound, ManifestRegistry, ManifestRegistryError
+from noscape_core.releases import GitHubReleaseClient, ReleaseProviderError
 from noscape_core.schemas import (
     ContainerActionResponse,
     ContainerLogsResponse,
@@ -37,6 +38,7 @@ def create_app(
     runtime_factory: Callable[[], DockerRuntime] = DockerRuntime,
     registry_factory: Callable[[], ManifestRegistry] = ManifestRegistry,
     deployment_factory: Callable[[DockerRuntime], BotDeploymentService] | None = None,
+    release_client_factory: Callable[[], GitHubReleaseClient] = GitHubReleaseClient,
 ) -> FastAPI:
     app = FastAPI(
         title="Noscape Launcher Core",
@@ -45,6 +47,7 @@ def create_app(
     )
     app.state.runtime_factory = runtime_factory
     app.state.registry_factory = registry_factory
+    app.state.release_client_factory = release_client_factory
 
     def runtime(request: Request) -> DockerRuntime:
         instance = getattr(request.app.state, "runtime", None)
@@ -104,6 +107,10 @@ def create_app(
             docker="available" if docker_ok else "unavailable",
         )
 
+    @app.exception_handler(ReleaseProviderError)
+    async def release_provider_handler(_request: Request, exc: ReleaseProviderError):
+        return JSONResponse(status_code=502, content={"detail": str(exc)})
+
     @app.get("/api/v1/bots", response_model=list[BotManifest], tags=["bots"])
     def list_bots(request: Request) -> list[BotManifest]:
         return registry(request).list()
@@ -125,6 +132,22 @@ def create_app(
         )
         result = service.install(manifest, payload.environment)
         return BotInstallResponse(**result)
+
+    @app.get("/api/v1/bots/{bot_id}/releases", tags=["bots"])
+    def list_bot_releases(bot_id: str, request: Request, include_prereleases: bool = False):
+        manifest = registry(request).get(bot_id)
+        if manifest.release_repository is None:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "No release_repository configured for this bot"},
+            )
+        releases = request.app.state.release_client_factory().list_releases(
+            manifest.release_repository, include_prereleases=include_prereleases
+        )
+        for release in releases:
+            release["image"] = "ghcr.io/vzsca/" + bot_id + ":" + release["version"]
+            release["current"] = release["version"] == manifest.version
+        return releases
 
     @app.get("/api/v1/bots/{bot_id}", response_model=BotManifest, tags=["bots"])
     def get_bot(bot_id: str, request: Request) -> BotManifest:
