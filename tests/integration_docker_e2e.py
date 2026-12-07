@@ -91,7 +91,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
             try:
                 return function(*args, **kwargs)
             except docker.errors.DockerException as exc:
-                raise RuntimeError(f"${label} failed: {exc}") from exc
+                raise RuntimeError(f"{label} failed: {exc}") from exc
 
         return wrapped
 
@@ -99,10 +99,12 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
         # The workflow has already built and tagged this image locally.
         return diagnostic_call("local image lookup", collection.get)(reference)
 
-    def inspect_local_image(image_id: str):
-        details = diagnostic_call("image inspection", original_inspect_image)(image_id)
+    def inspect_local_image(api_client, image_id: str):
+        details = diagnostic_call(
+            "image inspection", original_inspect_image
+        )(api_client, image_id)
         digest = hashlib.sha256(image_id.encode("utf-8")).hexdigest()
-        details["RepoDigests"] = [f"ghcr.io/vzsca/${bot_id}@sha256:{digest}"]
+        details["RepoDigests"] = [f"ghcr.io/vzsca/{bot_id}@sha256:{digest}"]
         return details
 
     def create_volume(collection, *args, **kwargs):
