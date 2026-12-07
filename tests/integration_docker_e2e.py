@@ -73,21 +73,42 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
     client = docker.from_env(timeout=20)
     client.ping()
     original_inspect_image = client.api.inspect_image
+    original_volume_create = client.volumes.create
+    original_container_create = client.containers.create
+
+    def diagnostic_call(label, function):
+        def wrapped(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except docker.errors.DockerException as exc:
+                raise RuntimeError(f"{label} failed: {exc}") from exc
+
+        return wrapped
 
     def pull_local(reference: str, *args, **kwargs):
         # The workflow has already built and tagged this image locally.
-        return client.images.get(reference)
+        return diagnostic_call("local image lookup", client.images.get)(reference)
 
     def inspect_local_image(image_id: str):
-        details = original_inspect_image(image_id)
+        details = diagnostic_call("image inspection", original_inspect_image)(image_id)
         digest = hashlib.sha256(image_id.encode("utf-8")).hexdigest()
-        details["RepoDigests"] = [
-            f"ghcr.io/vzsca/{bot_id}@sha256:{digest}"
-        ]
+        details["RepoDigests"] = [f"ghcr.io/vzsca/{bot_id}@sha256:{digest}"]
         return details
+
+    def create_volume(*args, **kwargs):
+        return diagnostic_call("volume creation", original_volume_create)(*args, **kwargs)
+
+    def create_container(*args, **kwargs):
+        container = diagnostic_call(
+            "container creation", original_container_create
+        )(*args, **kwargs)
+        container.start = diagnostic_call("container start", container.start)
+        return container
 
     client.images.pull = pull_local
     client.api.inspect_image = inspect_local_image
+    client.volumes.create = create_volume
+    client.containers.create = create_container
 
     volume_name = f"noscape-{bot_id}-data"
     app_state = DeploymentStore(tmp_path / "state" / "noscape.db")
