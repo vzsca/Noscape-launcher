@@ -30,7 +30,7 @@ Only environment variables declared by the manifest are accepted. Required value
 - Refuse a second install for the same bot ID.
 - If the container fails to start, remove that container. Created named volumes are retained for diagnosis/retry.
 
-This is an initial installation slice. Updates, rollback, secrets-at-rest encryption, and persistent deployment state are not implemented yet.
+This is an initial installation slice. Update, rollback, secrets-at-rest encryption, and persistent deployment state are not implemented yet. GitHub Release discovery is available separately when a manifest configures an allowlisted `release_repository`.
 
 ## API behavior
 
