@@ -90,3 +90,9 @@ def test_ui_proxy_forwards_only_to_configured_loopback_core(monkeypatch):
         core.shutdown()
         core.server_close()
         core_thread.join(timeout=2)
+
+
+def test_core_url_uses_configured_core_port_when_unset(monkeypatch):
+    monkeypatch.delenv("NOSCAPE_CORE_URL", raising=False)
+    monkeypatch.setenv("NOSCAPE_PORT", "9876")
+    assert _core_url() == "http://127.0.0.1:9876"
