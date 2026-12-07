@@ -27,6 +27,7 @@ A manifest declares:
 
 - `manifest_version`: currently `1`.
 - `bot_id`, `name`, `description`, `version` and `image`.
+- Optional `release_repository`, restricted to a repository in the `vzsca` GitHub namespace.
 - `min_core_version`: the minimum compatible Core version.
 - `environment`: names and metadata for runtime settings; secret values are entered separately and never stored in the manifest.
 - `volumes`: named Docker volumes and their container mount targets.
@@ -43,6 +44,10 @@ Every container created by Noscape must carry:
 
 The Core only discovers and controls containers carrying the managed label.
 
+## GitHub Releases discovery
+
+When `release_repository` is configured, the Core reads published GitHub Releases from that exact `vzsca/<repository>` allowlisted repository. Drafts and prereleases are excluded by default. Release tags use SemVer and may be prefixed with `v` (for example `v1.2.3`); the corresponding GHCR image tag omits the prefix (`1.2.3`). Invalid/non-SemVer tags are ignored. This endpoint only discovers metadata; it does not install or update a running bot.
+
 ## Installation and updates
 
-Installation, update and rollback are not implemented yet. The intended update flow is to resolve a trusted release, pull and pin its image digest, preserve named volumes and runtime configuration, replace the container, verify health, and retain the previous deployment for rollback.
+Update and rollback are not implemented yet. The intended update flow is to resolve a trusted release, pull and pin its image digest, preserve named volumes and runtime configuration, replace the container, verify health, and retain the previous deployment for rollback.
