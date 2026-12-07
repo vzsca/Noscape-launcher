@@ -25,7 +25,7 @@ A self-hostable control plane for managing independent Dockerized services and b
 
 ## Planned milestones
 
-1. Stabilize the Core API, Docker runtime and deployment workflows.
+1. Stabilize the Core API, Docker runtime, deployment metadata integrity and healthcheck workflows.
 2. Adapt v-bot and .exe to the Core contract on separate branches.
 3. Complete the launcher UI and operational workflows.
 4. Add the content bot and publish versioned images/releases.
