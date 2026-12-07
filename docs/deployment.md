@@ -32,7 +32,17 @@ Only environment variables declared by the manifest are accepted. Required value
 
 The Core persists current deployment metadata and an append-only deployment history in SQLite (default `./data/noscape.db`, configurable with `NOSCAPE_STATE_DB`). The database contains bot/container identifiers, version, image digest, named volume references and status. Runtime environment values, including secrets, are deliberately excluded. If the state write fails after a container starts, the new container is removed rather than leaving an untracked deployment.
 
-Update and rollback are not implemented yet. GitHub Release discovery is available separately when a manifest configures an allowlisted `release_repository`.
+## Update and rollback
+
+- `POST /api/v1/bots/{bot_id}/update` accepts a published stable release version and optional environment overrides.
+- The Core verifies the requested version exists in the configured GitHub Releases repository, pulls its GHCR image, and pins the resulting image ID/digest.
+- Runtime environment is read from the existing container's Docker configuration. Values declared by the new manifest are retained; removed variables are dropped and newly required values must be supplied in the update request. Secrets are not copied into SQLite, but Docker administrators can still inspect container environment through the Docker Engine.
+- Updates are allowed only when the named volume set, targets and read/write modes remain identical. A volume layout change is refused rather than silently moving or replacing data.
+- The old container is stopped and retained. The candidate starts with the same named volumes. If it fails to start or state cannot be persisted, the candidate is removed and the previous container is restarted.
+- `POST /api/v1/bots/{bot_id}/rollback` reactivates the most recent retained deployment and stops the current one. The displaced container is retained, allowing another rollback.
+- The Core checks Docker's `running` state only. It does not yet execute application-level health checks.
+
+Rollback restores the previous container and image, **not a backup of the bot's data**. Bots must use backward-compatible/expand-contract database migrations if rollback is expected. An irreversible data migration may make an older image incompatible with the current volume contents.
 
 ## API behavior
 
