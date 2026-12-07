@@ -291,7 +291,9 @@ class BotDeploymentService:
             }
         return volumes
 
-    def _reuse_volumes(self, manifest: BotManifest, container: Any) -> dict[str, dict[str, str | bool]]:
+    def _reuse_volumes(
+        self, manifest: BotManifest, container: Any
+    ) -> dict[str, dict[str, str | bool]]:
         attrs = container.attrs or {}
         mounts = attrs.get("Mounts") or []
         expected = {
