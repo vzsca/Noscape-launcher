@@ -69,7 +69,6 @@ def test_volume_target_accepts_a_normal_container_path():
     assert volume.target == "/data"
 
 
-
 def test_manifest_accepts_optional_docker_healthcheck_policy():
     manifest = BotManifest.model_validate(
         valid_manifest(
