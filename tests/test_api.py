@@ -204,6 +204,7 @@ class FakeReleaseClient:
             "tag": "v1.3.0",
             "version": "1.3.0",
             "name": "Version 1.3.0",
+            "body": "Bug fixes and stability improvements.",
             "prerelease": False,
             "published_at": "2026-12-01T10:00:00Z",
             "html_url": "https://github.com/vzsca/sample-bot/releases/tag/v1.3.0",
@@ -244,6 +245,7 @@ def test_list_bot_releases_maps_github_tag_to_ghcr_image(tmp_path):
     assert response.json()[0]["tag"] == "v1.3.0"
     assert response.json()[0]["image"] == "ghcr.io/vzsca/sample-bot:1.3.0"
     assert response.json()[0]["current"] is True
+    assert response.json()[0]["body"] == "Bug fixes and stability improvements."
 
 
 def test_list_bot_releases_requires_repository_configuration(tmp_path):
