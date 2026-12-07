@@ -38,15 +38,16 @@ function toast(message, kind = "success") {
 }
 
 function setCoreStatus(health) {
-  const online = health?.status === "ok";
-  const dotClass = online ? "online" : "offline";
+  const online = Boolean(health);
+  const healthy = health?.status === "ok";
+  const dotClass = !online ? "offline" : healthy ? "online" : "";
   ["#sidebar-status-dot", "#top-status-dot"].forEach((selector) => {
     $(selector).className = `status-dot ${dotClass}`;
   });
-  $("#sidebar-status").textContent = online ? "Operational" : "Unavailable";
+  $("#sidebar-status").textContent = !online ? "Unavailable" : healthy ? "Operational" : "Degraded";
   $("#sidebar-version").textContent = health ? `Core v${health.version} · Docker ${health.docker}` : "API · 127.0.0.1:8765";
-  $("#top-status").textContent = online ? "Core connected" : "Core unavailable";
-  $("#metric-core").textContent = online ? "Online" : "Offline";
+  $("#top-status").textContent = !online ? "Core unavailable" : healthy ? "Core connected" : "Core connected · Docker unavailable";
+  $("#metric-core").textContent = !online ? "Offline" : healthy ? "Online" : "Degraded";
   $("#metric-core-foot").textContent = health ? `Version ${health.version} · Docker ${health.docker}` : "Unable to reach local Core";
 }
 
@@ -207,11 +208,15 @@ function openBotDetail(botId) {
 
 async function renderBotDetail(bot) {
   const deployment = state.deployments.get(bot.bot_id);
+  const runtimeContainer = deployment
+    ? state.containers.find((container) => deployment.container_id.startsWith(container.id))
+    : null;
+  const runtimeState = runtimeContainer?.state || deployment?.status || "unknown";
   $("#detail-title").textContent = bot.name;
   $("#detail-eyebrow").textContent = `BOT / ${bot.bot_id.toUpperCase()}`;
   $("#detail-description").textContent = bot.description || "No description provided.";
-  $("#detail-status").className = `status-pill ${deployment ? "status-installed" : "status-neutral"}`;
-  $("#detail-status").textContent = deployment ? deployment.status : "Not installed";
+  $("#detail-status").className = `status-pill ${runtimeState === "running" ? "status-running" : deployment ? "status-stopped" : "status-neutral"}`;
+  $("#detail-status").textContent = deployment ? runtimeState : "Not installed";
   if (!deployment) {
     $("#detail-content").innerHTML = `<div class="detail-column"><section class="detail-card"><h3>Application manifest</h3><div class="detail-kv"><span>Current version</span><span>${esc(bot.version)}</span></div><div class="detail-kv"><span>Container image</span><span>${esc(bot.image)}</span></div><div class="detail-kv"><span>Persistent volumes</span><span>${bot.volumes.map((volume) => esc(volume.target)).join(", ") || "None"}</span></div></section></div><div class="detail-column"><section class="detail-card"><h3>Deployment</h3><p class="page-description">This bot is available in the local catalogue but has not been installed.</p><div class="detail-actions" style="margin-top:16px"><button class="button button-primary" data-install="${esc(bot.bot_id)}">Install bot</button></div></section></div>`;
     return;
@@ -224,7 +229,7 @@ async function renderBotDetail(bot) {
       <div class="detail-kv"><span>Deployed</span><span>${esc(new Date(deployment.deployed_at).toLocaleString())}</span></div>
       <div class="detail-kv"><span>Volumes</span><span>${deployment.volume_names.map(esc).join(", ") || "None"}</span></div>
     </section>
-    <section class="detail-card"><h3>Runtime controls</h3><div class="detail-actions"><button class="button button-secondary" data-detail-action="logs" data-id="${esc(deployment.container_id)}" data-name="${esc(deployment.container_name)}">View logs</button><button class="button button-secondary" data-container-action="restart" data-id="${esc(deployment.container_id)}">Restart</button><button class="button button-danger" data-container-action="stop" data-id="${esc(deployment.container_id)}">Stop</button></div></section>
+    <section class="detail-card"><h3>Runtime controls</h3><div class="detail-actions"><button class="button button-secondary" data-detail-action="logs" data-id="${esc(deployment.container_id)}" data-name="${esc(deployment.container_name)}">View logs</button>${runtimeState === "running" ? `<button class="button button-secondary" data-container-action="restart" data-id="${esc(deployment.container_id)}">Restart</button><button class="button button-danger" data-container-action="stop" data-id="${esc(deployment.container_id)}">Stop</button>` : `<button class="button button-primary" data-container-action="start" data-id="${esc(deployment.container_id)}">Start</button>`}</div></section>
     <section class="detail-card"><h3>Deployment history</h3><div id="detail-history" class="activity-list"><div class="empty-state">Loading history…</div></div></section>
   </div>
   <div class="detail-column">
