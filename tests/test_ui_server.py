@@ -54,3 +54,39 @@ def test_ui_rejects_non_api_post_paths():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_ui_proxy_forwards_only_to_configured_loopback_core(monkeypatch):
+    from http.server import BaseHTTPRequestHandler
+
+    class FakeCoreHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"status":"ok","version":"0.1.0","docker":"available"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format, *_args):
+            pass
+
+    core = ThreadingHTTPServer(("127.0.0.1", 0), FakeCoreHandler)
+    core_thread = Thread(target=core.serve_forever, daemon=True)
+    core_thread.start()
+    monkeypatch.setenv("NOSCAPE_CORE_URL", f"http://127.0.0.1:{core.server_port}")
+
+    ui = ThreadingHTTPServer(("127.0.0.1", 0), NoscapeUIHandler)
+    ui_thread = Thread(target=ui.serve_forever, daemon=True)
+    ui_thread.start()
+    try:
+        with urlopen(f"http://127.0.0.1:{ui.server_port}/api/v1/health", timeout=2) as response:
+            payload = response.read().decode("utf-8")
+        assert '"status":"ok"' in payload
+    finally:
+        ui.shutdown()
+        ui.server_close()
+        ui_thread.join(timeout=2)
+        core.shutdown()
+        core.server_close()
+        core_thread.join(timeout=2)
