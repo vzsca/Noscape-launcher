@@ -25,6 +25,7 @@ dev = [
 [project.scripts]
 noscape-core = "noscape_core.main:run"
 noscape-ui = "noscape_ui.server:run"
+noscape-launcher = "noscape_ui.launcher:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/noscape_core", "src/noscape_ui"]
