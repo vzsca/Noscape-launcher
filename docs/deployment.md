@@ -1,0 +1,33 @@
+# Controlled bot installation
+
+The first deployment implementation installs one manifest-approved bot at a time.
+
+## API
+
+`POST /api/v1/bots/{bot_id}/install`
+
+Request body:
+
+```json
+{
+  "environment": {
+    "DISCORD_TOKEN": "provided-at-install-time"
+  }
+}
+```
+
+Only environment variables declared by the manifest are accepted. Required values must be supplied, optional defaults are applied, and undeclared keys are rejected. The API response never includes environment values.
+
+## Docker deployment policy
+
+- Pull only the exact GHCR image reference declared in the local manifest.
+- Inspect the pulled image and require a repository digest.
+- Create the container from the resolved local image ID, not the mutable tag.
+- Create named Docker volumes only; no host bind mounts.
+- Apply Noscape ownership, bot-version and image-digest labels.
+- Drop all Linux capabilities, enable `no-new-privileges`, set a PID limit, and use Docker's init process.
+- Do not publish ports, enable host networking, mount the Docker socket, or run privileged.
+- Refuse a second install for the same bot ID.
+- If the container fails to start, remove that container. Created named volumes are retained for diagnosis/retry.
+
+This is an initial installation slice. Updates, rollback, secrets-at-rest encryption, and persistent deployment state are not implemented yet.

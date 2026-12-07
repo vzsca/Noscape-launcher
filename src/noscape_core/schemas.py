@@ -33,3 +33,18 @@ class ContainerLogsResponse(BaseModel):
     id: str
     name: str
     lines: list[str] = Field(default_factory=list)
+
+
+class BotInstallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: dict[str, str] = Field(default_factory=dict)
+
+
+class BotInstallResponse(BaseModel):
+    bot_id: str
+    container_id: str
+    name: str
+    version: str
+    image_digest: str
+    state: str
