@@ -169,7 +169,9 @@ def create_app(
     ) -> BotInstallResponse:
         manifest = registry(request).get(bot_id)
         if not manifest.installable:
-            raise ManifestNotInstallable(manifest.availability_note or "Bot release is not available")
+            raise ManifestNotInstallable(
+                manifest.availability_note or "Bot release is not available"
+            )
         result = deployment_service(request).install(manifest, payload.environment)
         return BotInstallResponse(**result)
 
