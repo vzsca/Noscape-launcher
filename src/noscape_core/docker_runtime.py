@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import docker
 from docker.errors import APIError, DockerException, NotFound
-
 from typing import Any
 
 
