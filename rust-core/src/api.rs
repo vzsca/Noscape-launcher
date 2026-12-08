@@ -1,5 +1,5 @@
 use crate::{
-    docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
+    docker::{ContainerAction, ContainerLogs, ContainerSummary, DeploymentIdentity, DockerRuntime, DockerRuntimeError},
     deployment::{try_lock_bot, validate_environment, merge_update_environment, DeploymentError},
     store::{DeploymentHistoryEntry, DeploymentStore, DeploymentWrite, StoreError},
     releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
@@ -312,8 +312,8 @@ async fn rollback_bot(
 
     state.docker.rollback_bot(
         &bot_id,
-        &current.container_id, &current.version, &current.image_digest,
-        &previous.container_id, &previous.version, &previous.image_digest,
+        DeploymentIdentity { container_id: &current.container_id, version: &current.version, image_digest: &current.image_digest },
+        DeploymentIdentity { container_id: &previous.container_id, version: &previous.version, image_digest: &previous.image_digest },
     ).await.map_err(ApiError::from_docker)?;
 
     let result = crate::docker::InstalledBot {
@@ -341,8 +341,8 @@ async fn rollback_bot(
         tracing::error!(error = %error, bot_id = %bot_id, "Rollback state could not be recorded");
         if let Err(recovery_error) = state.docker.rollback_bot(
             &bot_id,
-            &previous.container_id, &previous.version, &previous.image_digest,
-            &current.container_id, &current.version, &current.image_digest,
+            DeploymentIdentity { container_id: &previous.container_id, version: &previous.version, image_digest: &previous.image_digest },
+            DeploymentIdentity { container_id: &current.container_id, version: &current.version, image_digest: &current.image_digest },
         ).await {
             tracing::error!(error = %recovery_error, bot_id = %bot_id, "Rollback recovery failed");
         }
