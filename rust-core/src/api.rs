@@ -565,7 +565,8 @@ impl ApiError {
         match error {
             ReleaseError::InvalidRepository => Self::new(StatusCode::BAD_REQUEST, "Invalid release repository"),
             ReleaseError::RepositoryNotFound => Self::new(StatusCode::BAD_GATEWAY, "GitHub release repository is unavailable"),
-            ReleaseError::Request(_) | ReleaseError::InvalidResponse => Self::new(StatusCode::BAD_GATEWAY, "Unable to retrieve GitHub Releases"),
+            ReleaseError::Request(_) | ReleaseError::InvalidResponse | ReleaseError::InvalidApiBase =>
+                Self::new(StatusCode::BAD_GATEWAY, "Unable to retrieve GitHub Releases"),
         }
     }
 
