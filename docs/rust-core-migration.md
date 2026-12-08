@@ -29,6 +29,7 @@ The Rust branch currently serves these compatible routes:
 - `GET /api/v1/bots/{bot_id}/history?limit=20`
 - `GET /api/v1/bots/{bot_id}/releases?include_prereleases=false`
 - `POST /api/v1/bots/{bot_id}/install`
+- `POST /api/v1/bots/{bot_id}/configuration`
 - `POST /api/v1/bots/{bot_id}/update`
 - `POST /api/v1/bots/{bot_id}/rollback`
 - `GET /api/v1/containers`
@@ -68,7 +69,7 @@ Preserve the existing deployment safety rules:
 1. **Foundation and container parity (implemented; CI green):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
 2. **Persistence and release reads (implemented; CI green):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
 3. **Deployment engine (implemented; deeper failure-injection coverage pending):** installation, configuration/version update and rollback are ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization, stopped previous-container retention and recovery attempts.
-4. **Contract parity:** run the same JSON API contract tests against Python and Rust, including error statuses and response payloads.
+4. **Contract parity (in progress):** restore the configuration route, honor the requested stable release version, align install/update/rollback response payloads and install status, and match missing-catalogue behavior. Remaining work: run shared request/response and error-status fixtures against both implementations, including Docker error mapping.
 5. **Docker integration:** run end-to-end install/update/rollback tests against a disposable Docker environment and verify recovery behavior.
 6. **UI cutover:** change the Python proxy target only after complete endpoint parity and integration tests pass.
 7. **Retirement:** remove Python Core and its dependencies only after a stable release and tested rollback path.
