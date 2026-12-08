@@ -338,7 +338,7 @@ async fn install_bot(
     if let Err(error) = state.store.record_deployment(write).await {
         tracing::error!(error = %error, bot_id = %bot_id, "Installed container could not be recorded");
         match state.docker.remove_bot_container(&installed.container_id, &bot_id).await {
-            Ok(()) | Err(DockerRuntimeError::NotFound) => {
+            Ok(()) | Err(DockerRuntimeError::NotFound(_)) => {
                 return Err(ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Deployment state could not be saved; the unrecorded container was removed",
@@ -641,7 +641,10 @@ impl ApiError {
 
     fn from_docker(error: DockerRuntimeError) -> Self {
         match error {
-            DockerRuntimeError::NotFound => Self::new(StatusCode::NOT_FOUND, "Container not found"),
+            DockerRuntimeError::NotFound(container_id) => Self::new(
+                StatusCode::NOT_FOUND,
+                format!("Container not found: {container_id}"),
+            ),
             DockerRuntimeError::NotManaged => Self::new(
                 StatusCode::FORBIDDEN,
                 "Container is not managed by Noscape",
