@@ -93,7 +93,7 @@ impl BotManifest {
         if !bot_id.is_match(&self.bot_id) { return Err(ManifestError::BotId); }
         static VERSION: OnceLock<Regex> = OnceLock::new();
         let version = VERSION.get_or_init(|| {
-            Regex::new(r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$").expect("constant regex")
+            Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$").expect("constant regex")
         });
         if !version.is_match(&self.version) || !version.is_match(&self.min_core_version) {
             return Err(ManifestError::SemanticVersion);
