@@ -135,7 +135,31 @@ def main():
             assert status == 200 and len(history) == 1
             assert history[0]["action"] == "install"
 
-            print("Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, stop/start/restart, SQLite deployment and history.")
+            # Restart the Rust Core process while leaving the Docker container
+            # and named volume intact. The same deployment must be recovered
+            # from SQLite without creating a duplicate container.
+            process.terminate()
+            process.wait(timeout=10)
+            process = subprocess.Popen(
+                [BINARY], env=env, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True,
+            )
+            wait_for_core(base, process)
+
+            status, recovered = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
+            assert status == 200
+            assert recovered["container_id"] == container_id
+            assert recovered["version"] == manifest["version"]
+
+            status, recovered_history = request(base, f"/api/v1/bots/{BOT_ID}/history")
+            assert status == 200 and len(recovered_history) == 1
+            assert recovered_history[0]["action"] == "install"
+
+            status, containers = request(base, "/api/v1/containers")
+            assert status == 200
+            assert sum(item["id"] == container_id[:12] for item in containers) == 1
+
+            print("Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, stop/start/restart, SQLite persistence across Core process restart and history.")
         finally:
             process.terminate()
             try:
