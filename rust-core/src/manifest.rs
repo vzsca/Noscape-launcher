@@ -147,7 +147,7 @@ impl BotManifest {
 fn safe_volume_target(value: &str) -> bool {
     if !value.starts_with('/') || value == "/" || value.contains('\\') { return false; }
     let components: Vec<&str> = value.split('/').collect();
-    if components.iter().any(|part| *part == "..") { return false; }
+    if components.contains(&"..") { return false; }
     let forbidden = ["/proc", "/sys", "/dev", "/run", "/var/run", "/etc"];
     !forbidden.iter().any(|root| value == *root || value.starts_with(&format!("{root}/")))
 }
