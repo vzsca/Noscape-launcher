@@ -37,6 +37,14 @@ jobs:
         run: |
           find src/noscape_ui/static/assets/js -type f -name '*.js' -print0 | xargs -0 -n1 node --check
 
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+
+      - name: Run browser smoke tests
+        run: node tests/ui_browser_smoke.mjs
+
       - name: Build wheel and verify packaged UI
         run: |
           python -m pip wheel . --no-deps --wheel-dir dist
