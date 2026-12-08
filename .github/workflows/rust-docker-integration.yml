@@ -49,17 +49,20 @@ jobs:
           docker run -d --name noscape-e2e-registry --network host \
             -e REGISTRY_HTTP_ADDR=0.0.0.0:80 registry:2
 
-      - name: Build and publish disposable test image to local registry
+      - name: Build and publish two disposable versions to local registry
         run: |
-          IMAGE="ghcr.io/vzsca/noscape-rust-e2e:0.1.${{ github.run_number }}"
-          docker build \
-            -f rust-core/tests/fixtures/e2e-bot.Dockerfile \
-            -t "$IMAGE" rust-core/tests/fixtures
-          docker push "$IMAGE"
-          docker pull "$IMAGE"
+          IMAGE="ghcr.io/vzsca/noscape-rust-e2e"
+          for VERSION in 0.1.1 0.1.2; do
+            docker build \
+              --build-arg "BOT_VERSION=$VERSION" \
+              -f rust-core/tests/fixtures/e2e-bot.Dockerfile \
+              -t "$IMAGE:$VERSION" rust-core/tests/fixtures
+            docker push "$IMAGE:$VERSION"
+            docker pull "$IMAGE:$VERSION"
+          done
 
-      - name: Run real Docker lifecycle tests against Rust Core
+      - name: Run real Docker lifecycle, update and rollback tests against Rust Core
         env:
-          NOSCAPE_RUST_E2E_IMAGE: ghcr.io/vzsca/noscape-rust-e2e:0.1.${{ github.run_number }}
+          NOSCAPE_RUST_E2E_IMAGE: ghcr.io/vzsca/noscape-rust-e2e:0.1.1
           NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
         run: python3 rust-core/tests/docker_e2e.py
