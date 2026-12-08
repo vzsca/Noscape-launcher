@@ -450,10 +450,13 @@ impl DockerRuntime {
         candidate_id: &str,
         previous_id: &str,
         bot_id: &str,
+        previous_was_running: bool,
     ) -> Result<(), DockerRuntimeError> {
         self.remove_bot_container(candidate_id, bot_id).await?;
         self.inspect_managed(previous_id).await?;
-        self.client.start_container(previous_id, None::<StartContainerOptions<String>>).await?;
+        if previous_was_running {
+            self.client.start_container(previous_id, None::<StartContainerOptions<String>>).await?;
+        }
         Ok(())
     }
 
