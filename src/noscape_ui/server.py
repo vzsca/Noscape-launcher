@@ -71,7 +71,15 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
         try:
             host = urlsplit("//" + self.headers.get("Host", ""))
             port = host.port if host.port is not None else 80
-            return host.hostname in _LOOPBACK_HOSTS and port == self.server.server_port
+            return (
+                host.hostname in _LOOPBACK_HOSTS
+                and host.username is None
+                and host.password is None
+                and not host.path
+                and not host.query
+                and not host.fragment
+                and port == self.server.server_port
+            )
         except ValueError:
             return False
 
@@ -132,6 +140,9 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
 
         body = b""
         if method == "POST":
+            if self.headers.get("Transfer-Encoding"):
+                self.send_error(400, "Transfer-Encoding is not supported")
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
