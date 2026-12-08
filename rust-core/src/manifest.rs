@@ -147,7 +147,11 @@ impl BotManifest {
 fn safe_volume_target(value: &str) -> bool {
     if !value.starts_with('/') || value == "/" || value.contains('\\') { return false; }
     let components: Vec<&str> = value.split('/').collect();
-    if components.contains(&"..") { return false; }
+    // Require canonical path components so Docker cannot interpret multiple
+    // textual targets as the same mount location.
+    if components.iter().skip(1).any(|component| component.is_empty() || *component == "." || *component == "..") {
+        return false;
+    }
     let forbidden = ["/proc", "/sys", "/dev", "/run", "/var/run", "/etc"];
     !forbidden.iter().any(|root| value == *root || value.starts_with(&format!("{root}/")))
 }
@@ -177,6 +181,9 @@ mod tests {
     fn rejects_unsafe_volume_targets() {
         assert!(!safe_volume_target("/var/run/docker.sock"));
         assert!(!safe_volume_target("/data/../etc"));
+        assert!(!safe_volume_target("/app/./data"));
+        assert!(!safe_volume_target("/app//data"));
+        assert!(!safe_volume_target("/app/data/"));
         assert!(safe_volume_target("/app/data"));
     }
 }
