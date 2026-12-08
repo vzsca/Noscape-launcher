@@ -196,7 +196,7 @@ def main():
             assert deployment["version"] == UPDATE_VERSION
 
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
-            assert status == 200 and [item["action"] for item in history] == ["install", "update"]
+            assert status == 200 and [item["action"] for item in history] == ["update", "install"]
 
             status, rolled_back = request(
                 base, f"/api/v1/bots/{BOT_ID}/rollback", "POST"
@@ -213,7 +213,7 @@ def main():
 
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200
-            assert [item["action"] for item in history] == ["install", "update", "rollback"]
+            assert [item["action"] for item in history] == ["rollback", "update", "install"]
 
             # Restart Rust Core while preserving both Docker containers and SQLite.
             stop_process(process)
@@ -231,7 +231,7 @@ def main():
             status, recovered_history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200
             assert [item["action"] for item in recovered_history] == [
-                "install", "update", "rollback"
+                "rollback", "update", "install"
             ]
 
             status, containers = request(base, "/api/v1/containers")
