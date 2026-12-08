@@ -136,22 +136,62 @@ def main() -> None:
                 ("catalogue", "GET", "/api/v1/bots", None, 200),
                 ("get bot", "GET", f"/api/v1/bots/{BOT_ID}", None, 200),
                 ("unknown bot", "GET", "/api/v1/bots/unknown-bot", None, 404),
-                ("missing deployment", "GET", f"/api/v1/bots/{BOT_ID}/deployment", None, 404),
+                (
+                    "missing deployment", "GET",
+                    f"/api/v1/bots/{BOT_ID}/deployment", None, 404,
+                ),
                 ("history", "GET", f"/api/v1/bots/{BOT_ID}/history", None, 200),
-                ("history lower bound", "GET", f"/api/v1/bots/{BOT_ID}/history?limit=0", None, 422),
-                ("history invalid integer", "GET", f"/api/v1/bots/{BOT_ID}/history?limit=invalid", None, 422),
-                ("empty configuration", "POST", f"/api/v1/bots/{BOT_ID}/configuration", {"environment": {}}, 422),
-                ("unknown install field", "POST", f"/api/v1/bots/{BOT_ID}/install", {"environment": {}, "unexpected": True}, 422),
-                ("not-installable bot", "POST", f"/api/v1/bots/{BOT_ID}/install", {"environment": {}}, 409),
-                ("malformed update version", "POST", f"/api/v1/bots/{BOT_ID}/update", {"version": "v2"}, 422),
-                ("missing rollback deployment", "POST", f"/api/v1/bots/{BOT_ID}/rollback", None, 404),
+                (
+                    "history lower bound", "GET",
+                    f"/api/v1/bots/{BOT_ID}/history?limit=0", None, 422,
+                ),
+                (
+                    "history invalid integer", "GET",
+                    f"/api/v1/bots/{BOT_ID}/history?limit=invalid", None, 422,
+                ),
+                (
+                    "empty configuration", "POST",
+                    f"/api/v1/bots/{BOT_ID}/configuration", {"environment": {}}, 422,
+                ),
+                (
+                    "unknown install field", "POST",
+                    f"/api/v1/bots/{BOT_ID}/install",
+                    {"environment": {}, "unexpected": True}, 422,
+                ),
+                (
+                    "not-installable bot", "POST",
+                    f"/api/v1/bots/{BOT_ID}/install", {"environment": {}}, 409,
+                ),
+                (
+                    "malformed update version", "POST",
+                    f"/api/v1/bots/{BOT_ID}/update", {"version": "v2"}, 422,
+                ),
+                (
+                    "missing rollback deployment", "POST",
+                    f"/api/v1/bots/{BOT_ID}/rollback", None, 404,
+                ),
                 ("container listing", "GET", "/api/v1/containers", None, 200),
-                ("missing container start", "POST", "/api/v1/containers/does-not-exist/start", {}, 404),
-                ("missing container stop", "POST", "/api/v1/containers/does-not-exist/stop", {}, 404),
-                ("missing container logs", "GET", "/api/v1/containers/does-not-exist/logs", None, 404),
-                ("logs lower bound", "GET", "/api/v1/containers/does-not-exist/logs?tail=0", None, 422),
-                ("logs invalid integer", "GET", "/api/v1/containers/does-not-exist/logs?tail=invalid", None, 422),
-            ]
+                (
+                    "missing container start", "POST",
+                    "/api/v1/containers/does-not-exist/start", {}, 404,
+                ),
+                (
+                    "missing container stop", "POST",
+                    "/api/v1/containers/does-not-exist/stop", {}, 404,
+                ),
+                (
+                    "missing container logs", "GET",
+                    "/api/v1/containers/does-not-exist/logs", None, 404,
+                ),
+                (
+                    "logs lower bound", "GET",
+                    "/api/v1/containers/does-not-exist/logs?tail=0", None, 422,
+                ),
+                (
+                    "logs invalid integer", "GET",
+                    "/api/v1/containers/does-not-exist/logs?tail=invalid", None, 422,
+                ),
+            ]]
 
             mismatches = []
             for name, method, path, payload, expected in cases:
