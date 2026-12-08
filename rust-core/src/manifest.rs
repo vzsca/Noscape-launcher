@@ -61,7 +61,7 @@ pub enum ManifestError {
     #[error("Invalid manifest version")] ManifestVersion,
     #[error("Invalid bot ID")] BotId,
     #[error("Invalid semantic version")] SemanticVersion,
-    #[error("Bot image must match ghcr.io/vzsca/{bot_id}:{version}")] ImageReference,
+    #[error("Bot image must match the bot ID and version")] ImageReference,
     #[error("Invalid release repository")] ReleaseRepository,
     #[error("A non-installable bot must explain why it is unavailable")] MissingAvailabilityNote,
     #[error("Installable bots cannot define an availability note")] UnexpectedAvailabilityNote,
