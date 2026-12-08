@@ -320,7 +320,7 @@ mod tests {
         fs::write(directory.path().join("two.json"), VALID_MANIFEST)
             .expect("write second manifest");
 
-        let result = load_manifests(&directory.path().to_path_buf());
+        let result = load_manifests(directory.path());
 
         assert!(result.is_err());
     }
