@@ -452,10 +452,35 @@ impl DockerRuntime {
         bot_id: &str,
         previous_was_running: bool,
     ) -> Result<(), DockerRuntimeError> {
-        self.remove_bot_container(candidate_id, bot_id).await?;
-        self.inspect_managed(previous_id).await?;
-        if previous_was_running {
-            self.client.start_container(previous_id, None::<StartContainerOptions<String>>).await?;
+        // Attempt both recovery actions independently. A failed candidate cleanup
+        // must never prevent us from bringing the previous deployment back online.
+        let cleanup_result = self.remove_bot_container(candidate_id, bot_id).await;
+
+        let previous_result = async {
+            let previous = self.inspect_managed(previous_id).await?;
+            let labels = previous.config.as_ref().and_then(|config| config.labels.as_ref());
+            if !labels
+                .and_then(|values| values.get(BOT_ID_LABEL))
+                .is_some_and(|value| value == bot_id)
+            {
+                return Err(DockerRuntimeError::NotManaged);
+            }
+            if previous_was_running {
+                self.client
+                    .start_container(previous_id, None::<StartContainerOptions<String>>)
+                    .await?;
+            }
+            Ok::<(), DockerRuntimeError>(())
+        }.await;
+
+        if cleanup_result.is_err() || previous_result.is_err() {
+            if let Err(error) = cleanup_result {
+                tracing::error!(error = %error, bot_id, "Failed to remove candidate container during update recovery");
+            }
+            if let Err(error) = previous_result {
+                tracing::error!(error = %error, bot_id, "Failed to restore previous deployment during update recovery");
+            }
+            return Err(DockerRuntimeError::RecoveryFailed);
         }
         Ok(())
     }
