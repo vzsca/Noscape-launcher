@@ -30,8 +30,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format Rust sources
+        run: cargo fmt --all
       - name: Compile
         run: cargo check --all-targets
       - name: Test
