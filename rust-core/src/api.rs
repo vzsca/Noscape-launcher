@@ -849,6 +849,12 @@ mod tests {
             ),
         );
         assert_eq!(operation_failed.status, StatusCode::BAD_GATEWAY);
+
+        let recovery_failed = super::ApiError::from_docker(
+            crate::docker::DockerRuntimeError::RecoveryFailed,
+        );
+        assert_eq!(recovery_failed.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(recovery_failed.detail.contains("manual intervention"));
     }
 
     #[test]
