@@ -14,7 +14,7 @@ use serde_json::json;
 use std::{
     collections::HashSet,
     fs,
-    path::{Path, PathBuf},
+    path::{Path as FsPath, PathBuf},
     sync::Arc,
 };
 
@@ -53,7 +53,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
-fn load_manifests(directory: &Path) -> Result<Vec<BotManifest>, ApiError> {
+fn load_manifests(directory: &FsPath) -> Result<Vec<BotManifest>, ApiError> {
     let entries = fs::read_dir(directory).map_err(|_| {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Bot manifest catalogue is unavailable")
     })?;
