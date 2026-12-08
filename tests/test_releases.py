@@ -137,3 +137,35 @@ def test_release_client_keeps_canonical_github_release_url(monkeypatch):
     releases = GitHubReleaseClient().list_releases("vzsca/sample-bot")
 
     assert releases[0]["html_url"] == expected
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v1.2.3-",
+        "v1.2.3-.alpha",
+        "v1.2.3-alpha.",
+        "v1.2.3-alpha..beta",
+        "v1.2.3-01",
+        "v1.2.3-rc.001",
+        "v01.2.3",
+    ],
+)
+def test_release_client_ignores_invalid_semver_tags(monkeypatch, tag):
+    payload = [
+        {"tag_name": tag, "draft": False, "prerelease": False},
+        {
+            "tag_name": "v1.2.3-rc.1",
+            "draft": False,
+            "prerelease": True,
+        },
+    ]
+    monkeypatch.setattr(
+        "noscape_core.releases.urlopen", lambda *_args, **_kwargs: FakeResponse(payload)
+    )
+
+    releases = GitHubReleaseClient().list_releases(
+        "vzsca/sample-bot", include_prereleases=True
+    )
+
+    assert [item["tag"] for item in releases] == ["v1.2.3-rc.1"]
