@@ -8,6 +8,19 @@ import pytest
 from noscape_ui.server import NoscapeUIHandler, _core_url
 
 
+def _serve(handler=NoscapeUIHandler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _close(server, thread):
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
 def test_core_url_rejects_non_loopback_targets(monkeypatch):
     monkeypatch.setenv("NOSCAPE_CORE_URL", "http://example.com:8765")
     with pytest.raises(ValueError, match="loopback"):
@@ -20,26 +33,59 @@ def test_core_url_rejects_credentials(monkeypatch):
         _core_url()
 
 
+def test_core_url_uses_configured_core_port_when_unset(monkeypatch):
+    monkeypatch.delenv("NOSCAPE_CORE_URL", raising=False)
+    monkeypatch.setenv("NOSCAPE_PORT", "9876")
+    assert _core_url() == "http://127.0.0.1:9876"
+
+
 def test_ui_serves_index_and_security_headers():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), NoscapeUIHandler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server, thread = _serve()
     try:
         with urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=2) as response:
             body = response.read().decode("utf-8")
             assert "Noscape Launcher" in body
             assert response.headers["X-Content-Type-Options"] == "nosniff"
             assert response.headers["X-Frame-Options"] == "DENY"
+            assert "form-action 'self'" in response.headers["Content-Security-Policy"]
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+        _close(server, thread)
+
+
+@pytest.mark.parametrize("path", ["/dashboard", "/catalogue", "/containers", "/health", "/status", "/settings", "/login", "/bots/sample-bot"])
+def test_client_side_routes_serve_the_app_shell(path):
+    server, thread = _serve()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_port}{path}", timeout=2) as response:
+            assert response.status == 200
+            assert "Noscape Launcher" in response.read().decode("utf-8")
+    finally:
+        _close(server, thread)
+
+
+def test_static_modules_are_served_with_javascript_content_type():
+    server, thread = _serve()
+    try:
+        with urlopen(f"http://127.0.0.1:{server.server_port}/assets/js/main.js", timeout=2) as response:
+            assert "javascript" in response.headers.get("Content-Type", "")
+            assert "startRouter" in response.read().decode("utf-8")
+    finally:
+        _close(server, thread)
+
+
+def test_unknown_routes_and_directory_listing_are_not_exposed():
+    server, thread = _serve()
+    try:
+        for path in ("/not-a-page", "/assets/"):
+            with pytest.raises(HTTPError) as error:
+                urlopen(f"http://127.0.0.1:{server.server_port}{path}", timeout=2)
+            assert error.value.code == 404
+    finally:
+        _close(server, thread)
 
 
 def test_ui_rejects_non_api_post_paths():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), NoscapeUIHandler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    server, thread = _serve()
     try:
         request = Request(
             f"http://127.0.0.1:{server.server_port}/somewhere",
@@ -51,9 +97,36 @@ def test_ui_rejects_non_api_post_paths():
             urlopen(request, timeout=2)
         assert error.value.code == 404
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+        _close(server, thread)
+
+
+def test_ui_rejects_cross_origin_post_even_for_bodyless_actions():
+    server, thread = _serve()
+    try:
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/api/v1/bots/sample-bot/rollback",
+            headers={"Origin": "http://attacker.example"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        assert error.value.code == 403
+    finally:
+        _close(server, thread)
+
+
+def test_ui_rejects_non_local_host_header():
+    server, thread = _serve()
+    try:
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/",
+            headers={"Host": "attacker.example"},
+        )
+        with pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        assert error.value.code == 421
+    finally:
+        _close(server, thread)
 
 
 def test_ui_proxy_forwards_only_to_configured_loopback_core(monkeypatch):
@@ -71,28 +144,13 @@ def test_ui_proxy_forwards_only_to_configured_loopback_core(monkeypatch):
         def log_message(self, _format, *_args):
             pass
 
-    core = ThreadingHTTPServer(("127.0.0.1", 0), FakeCoreHandler)
-    core_thread = Thread(target=core.serve_forever, daemon=True)
-    core_thread.start()
+    core, core_thread = _serve(FakeCoreHandler)
     monkeypatch.setenv("NOSCAPE_CORE_URL", f"http://127.0.0.1:{core.server_port}")
-
-    ui = ThreadingHTTPServer(("127.0.0.1", 0), NoscapeUIHandler)
-    ui_thread = Thread(target=ui.serve_forever, daemon=True)
-    ui_thread.start()
+    ui, ui_thread = _serve()
     try:
         with urlopen(f"http://127.0.0.1:{ui.server_port}/api/v1/health", timeout=2) as response:
             payload = response.read().decode("utf-8")
         assert '"status":"ok"' in payload
     finally:
-        ui.shutdown()
-        ui.server_close()
-        ui_thread.join(timeout=2)
-        core.shutdown()
-        core.server_close()
-        core_thread.join(timeout=2)
-
-
-def test_core_url_uses_configured_core_port_when_unset(monkeypatch):
-    monkeypatch.delenv("NOSCAPE_CORE_URL", raising=False)
-    monkeypatch.setenv("NOSCAPE_PORT", "9876")
-    assert _core_url() == "http://127.0.0.1:9876"
+        _close(ui, ui_thread)
+        _close(core, core_thread)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -14,6 +15,18 @@ from noscape_core.config import Settings
 
 _STATIC_DIR = Path(__file__).with_name("static")
 _MAX_BODY_BYTES = 1_048_576
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_BOT_PAGE = re.compile(r"/bots/[a-z0-9][a-z0-9-]{1,62}")
+_PAGE_PATHS = {
+    "/",
+    "/dashboard",
+    "/catalogue",
+    "/containers",
+    "/health",
+    "/status",
+    "/settings",
+    "/login",
+}
 
 
 def _core_url() -> str:
@@ -22,7 +35,7 @@ def _core_url() -> str:
     parsed = urlsplit(value)
     if (
         parsed.scheme != "http"
-        or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or parsed.hostname not in _LOOPBACK_HOSTS
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path
@@ -45,25 +58,65 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
-            "frame-ancestors 'none'",
+            "frame-ancestors 'none'; form-action 'self'",
         )
         super().end_headers()
 
+    def _valid_local_host(self) -> bool:
+        try:
+            host = urlsplit("//" + self.headers.get("Host", ""))
+            return host.hostname in _LOOPBACK_HOSTS and host.port == self.server.server_port
+        except ValueError:
+            return False
+
+    def _valid_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return True  # Non-browser local clients do not send Origin.
+        try:
+            parsed = urlsplit(origin)
+            return (
+                parsed.scheme == "http"
+                and parsed.hostname in _LOOPBACK_HOSTS
+                and parsed.port == self.server.server_port
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.path in {"", "/"}
+                and not parsed.query
+                and not parsed.fragment
+            )
+        except ValueError:
+            return False
+
     def do_GET(self) -> None:
-        if self.path.startswith("/api/"):
+        if not self._valid_local_host():
+            self.send_error(421, "Requests must use the local UI origin")
+            return
+        path = urlsplit(self.path).path
+        if path.startswith("/api/"):
             self._proxy_api("GET")
             return
+        if path in _PAGE_PATHS or _BOT_PAGE.fullmatch(path):
+            self.path = "/index.html"
         super().do_GET()
 
     def do_POST(self) -> None:
+        if not self._valid_local_host() or not self._valid_origin():
+            self.send_error(403, "Cross-origin or non-local request rejected")
+            return
         if not self.path.startswith("/api/v1/"):
             self.send_error(404, "Not found")
             return
         self._proxy_api("POST")
+
+    def list_directory(self, _path: str):
+        self.send_error(404, "Directory listing is disabled")
+        return None
 
     def _proxy_api(self, method: str) -> None:
         parsed = urlsplit(self.path)
