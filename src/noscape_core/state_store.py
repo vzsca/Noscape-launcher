@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,12 +16,29 @@ class DeploymentStore:
 
     def __init__(self, database_path: str | Path) -> None:
         self.database_path = str(database_path)
-        if self.database_path != ":memory:":
+        self._memory_lock = threading.RLock()
+        self._memory_connection: sqlite3.Connection | None = None
+        if self.database_path == ":memory:":
+            self._memory_connection = sqlite3.connect(
+                ":memory:", timeout=5.0, check_same_thread=False
+            )
+            self._memory_connection.row_factory = sqlite3.Row
+        else:
             Path(self.database_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        if self._memory_connection is not None:
+            with self._memory_lock:
+                try:
+                    yield self._memory_connection
+                    self._memory_connection.commit()
+                except Exception:
+                    self._memory_connection.rollback()
+                    raise
+            return
+
         connection = sqlite3.connect(self.database_path, timeout=5.0)
         connection.row_factory = sqlite3.Row
         try:
