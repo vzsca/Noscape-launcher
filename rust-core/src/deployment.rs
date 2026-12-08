@@ -24,6 +24,8 @@ pub enum DeploymentError {
     InvalidEnvironment(String),
     #[error("Another operation is already running for this bot")]
     OperationInProgress,
+    #[error("Persistent volume definitions changed; automatic update is blocked")]
+    VolumeContractChanged,
 }
 
 type BotLocks = HashMap<String, Arc<AsyncMutex<()>>>;
@@ -111,6 +113,29 @@ pub fn merge_update_environment(
     validate_environment(manifest, &merged)
 }
 
+/// Verify that an update keeps the exact persistent-volume contract.
+///
+/// Changing a volume name, target, or read-only mode can silently detach or
+/// expose existing data. The first Rust update implementation therefore
+/// blocks such changes instead of attempting an implicit migration.
+pub fn validate_volume_compatibility(
+    current: &BotManifest,
+    requested: &BotManifest,
+) -> Result<(), DeploymentError> {
+    let mut current_volumes: Vec<_> = current.volumes.iter()
+        .map(|volume| (&volume.name, &volume.target, volume.read_only))
+        .collect();
+    let mut requested_volumes: Vec<_> = requested.volumes.iter()
+        .map(|volume| (&volume.name, &volume.target, volume.read_only))
+        .collect();
+    current_volumes.sort();
+    requested_volumes.sort();
+    if current_volumes != requested_volumes {
+        return Err(DeploymentError::VolumeContractChanged);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +199,44 @@ mod tests {
             merge_update_environment(&manifest(), &[], &supplied),
             Err(DeploymentError::UndeclaredEnvironment(name)) if name == "EXTRA"
         ));
+    }
+
+    #[test]
+    fn volume_contract_accepts_identical_definitions_independent_of_order() {
+        let mut current = manifest();
+        current.volumes = vec![
+            crate::manifest::BotVolume { name: "cache".into(), target: "/app/cache".into(), read_only: false },
+            crate::manifest::BotVolume { name: "data".into(), target: "/app/data".into(), read_only: false },
+        ];
+        let mut requested = current.clone();
+        requested.volumes.reverse();
+        assert_eq!(validate_volume_compatibility(&current, &requested), Ok(()));
+    }
+
+    #[test]
+    fn volume_contract_rejects_removed_added_or_changed_mounts() {
+        let mut current = manifest();
+        current.volumes = vec![
+            crate::manifest::BotVolume { name: "data".into(), target: "/app/data".into(), read_only: false },
+        ];
+        let mut requested = current.clone();
+        requested.volumes[0].target = "/app/new-data".into();
+        assert_eq!(
+            validate_volume_compatibility(&current, &requested),
+            Err(DeploymentError::VolumeContractChanged)
+        );
+        requested = current.clone();
+        requested.volumes[0].read_only = true;
+        assert_eq!(
+            validate_volume_compatibility(&current, &requested),
+            Err(DeploymentError::VolumeContractChanged)
+        );
+        requested = current.clone();
+        requested.volumes.clear();
+        assert_eq!(
+            validate_volume_compatibility(&current, &requested),
+            Err(DeploymentError::VolumeContractChanged)
+        );
     }
 
     #[test]
