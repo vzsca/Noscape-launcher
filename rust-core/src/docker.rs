@@ -1,17 +1,37 @@
 #![allow(deprecated)]
 
 use bollard::{
-    container::{InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
+    container::{Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
+    image::CreateImageOptions,
+    volume::CreateVolumeOptions,
     errors::Error,
-    models::ContainerSummary as DockerContainerSummary,
+    models::{ContainerSummary as DockerContainerSummary, HostConfig},
     Docker,
 };
 use futures_util::TryStreamExt;
+use crate::manifest::BotManifest;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use thiserror::Error as ThisError;
 
 pub const MANAGED_LABEL: &str = "io.noscape.managed";
+
+
+pub const BOT_ID_LABEL: &str = "io.noscape.bot-id";
+pub const BOT_VERSION_LABEL: &str = "io.noscape.bot-version";
+pub const IMAGE_DIGEST_LABEL: &str = "io.noscape.image-digest";
+
+#[derive(Debug, Serialize)]
+pub struct InstalledBot {
+    pub bot_id: String,
+    pub container_id: String,
+    pub container_name: String,
+    pub version: String,
+    pub image: String,
+    pub image_digest: String,
+    pub volume_names: Vec<String>,
+    pub state: String,
+}
 
 #[derive(Debug, ThisError)]
 pub enum DockerRuntimeError {
@@ -23,6 +43,24 @@ pub enum DockerRuntimeError {
     NotManaged,
     #[error("Unsupported container action")]
     UnsupportedAction,
+    #[error("Bot is already installed")]
+    AlreadyInstalled,
+    #[error("Pulled image has invalid metadata")]
+    InvalidImageMetadata,
+    #[error("Pulled image does not expose a verifiable repository digest")]
+    UnverifiableImageDigest,
+    #[error("Container metadata is invalid")]
+    InvalidContainerMetadata,
+    #[error("Image does not define the required Docker HEALTHCHECK")]
+    MissingHealthcheck,
+    #[error("Bot failed its Docker HEALTHCHECK")]
+    Unhealthy,
+    #[error("Bot healthcheck timed out")]
+    HealthcheckTimeout,
+    #[error("Bot container did not reach running state")]
+    ContainerNotRunning,
+    #[error("Bot returned an unsupported health status")]
+    InvalidHealthStatus,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,6 +97,133 @@ impl DockerRuntime {
     pub fn connect() -> Result<Self, DockerRuntimeError> {
         Ok(Self {
             client: Docker::connect_with_local_defaults()?,
+        })
+    }
+
+
+    /// Pull, verify and start a manifest-approved bot image.
+    /// On any failure after container creation, the candidate container is removed.
+    pub async fn install_bot(
+        &self,
+        manifest: &BotManifest,
+        environment: &HashMap<String, String>,
+    ) -> Result<InstalledBot, DockerRuntimeError> {
+        let mut filters = HashMap::new();
+        filters.insert("label".to_owned(), vec![format!("{BOT_ID_LABEL}={}", manifest.bot_id)]);
+        let existing = self.client.list_containers(Some(ListContainersOptions {
+            all: true, filters, ..Default::default()
+        })).await?;
+        if !existing.is_empty() {
+            return Err(DockerRuntimeError::AlreadyInstalled);
+        }
+
+        self.client.create_image(
+            Some(CreateImageOptions { from_image: manifest.image.as_str(), ..Default::default() }),
+            None,
+            None,
+        ).try_collect::<Vec<_>>().await?;
+
+        let image_info = self.client.inspect_image(&manifest.image).await?;
+        let image_json = serde_json::to_value(&image_info)
+            .map_err(|_| DockerRuntimeError::InvalidImageMetadata)?;
+        let repo_digests = image_json.get("RepoDigests").and_then(serde_json::Value::as_array);
+        let repository = manifest.image.rsplit_once(':').map(|(name, _)| name)
+            .ok_or(DockerRuntimeError::InvalidImageMetadata)?;
+        let digest = repo_digests.and_then(|items| items.iter().filter_map(serde_json::Value::as_str)
+            .find_map(|value| value.strip_prefix(&format!("{repository}@"))))
+            .ok_or(DockerRuntimeError::UnverifiableImageDigest)?.to_owned();
+
+        let mut labels = HashMap::new();
+        labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
+        labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
+        labels.insert(BOT_VERSION_LABEL.to_owned(), manifest.version.clone());
+        labels.insert(IMAGE_DIGEST_LABEL.to_owned(), digest.clone());
+
+        let mut volume_names = Vec::new();
+        let mut binds = Vec::new();
+        for volume in &manifest.volumes {
+            let name = format!("noscape-{}-{}", manifest.bot_id, volume.name);
+            let mut volume_labels = HashMap::new();
+            volume_labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
+            volume_labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
+            self.client.create_volume(Some(CreateVolumeOptions {
+                name: name.clone(),
+                driver: "local".to_owned(),
+                driver_opts: HashMap::new(),
+                labels: volume_labels,
+            })).await?;
+            binds.push(format!("{}:{}:{}", name, volume.target, if volume.read_only { "ro" } else { "rw" }));
+            volume_names.push(name);
+        }
+
+        let env = environment.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>();
+        let config = Config {
+            image: Some(manifest.image.clone()),
+            env: Some(env),
+            labels: Some(labels),
+            host_config: Some(HostConfig {
+                binds: Some(binds),
+                init: Some(true),
+                security_opt: Some(vec!["no-new-privileges:true".to_owned()]),
+                cap_drop: Some(vec!["ALL".to_owned()]),
+                pids_limit: Some(256),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let name = format!("noscape-{}", manifest.bot_id);
+        let created = self.client.create_container(
+            Some(CreateContainerOptions { name: name.clone(), platform: None }),
+            config,
+        ).await?;
+
+        let startup = async {
+            self.client.start_container(&created.id, None::<StartContainerOptions<String>>).await?;
+            if let Some(policy) = &manifest.healthcheck {
+                let deadline = tokio::time::Instant::now()
+                    + Duration::from_secs(policy.startup_timeout_seconds);
+                loop {
+                    let state = self.client.inspect_container(&created.id, None::<InspectContainerOptions>).await?;
+                    let value = serde_json::to_value(state)
+                        .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+                    let health = value.pointer("/State/Health/Status").and_then(serde_json::Value::as_str)
+                        .ok_or(DockerRuntimeError::MissingHealthcheck)?;
+                    match health {
+                        "healthy" => break,
+                        "unhealthy" => return Err(DockerRuntimeError::Unhealthy),
+                        "starting" => {}
+                        _ => return Err(DockerRuntimeError::InvalidHealthStatus),
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(DockerRuntimeError::HealthcheckTimeout);
+                    }
+                    tokio::time::sleep(Duration::from_secs_f64(policy.poll_interval_seconds)).await;
+                }
+            }
+            let state = self.client.inspect_container(&created.id, None::<InspectContainerOptions>).await?;
+            let value = serde_json::to_value(state)
+                .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+            let status = value.pointer("/State/Status").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            if status != "running" {
+                return Err(DockerRuntimeError::ContainerNotRunning);
+            }
+            Ok::<(), DockerRuntimeError>(())
+        }.await;
+
+        if let Err(error) = startup {
+            let _ = self.client.remove_container(&created.id, None).await;
+            return Err(error);
+        }
+
+        Ok(InstalledBot {
+            bot_id: manifest.bot_id.clone(),
+            container_id: created.id,
+            container_name: name,
+            version: manifest.version.clone(),
+            image: manifest.image.clone(),
+            image_digest: digest,
+            volume_names,
+            state: "running".to_owned(),
         })
     }
 
