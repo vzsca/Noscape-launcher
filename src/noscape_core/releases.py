@@ -26,9 +26,15 @@ def _version_key(version: str) -> tuple[Any, ...]:
     major, minor, patch, prerelease = match.groups()
     if prerelease is None:
         return int(major), int(minor), int(patch), 1, ()
+    parts = prerelease.split(".")
+    if any(
+        not part or (part.isdigit() and len(part) > 1 and part.startswith("0"))
+        for part in parts
+    ):
+        raise ValueError("Invalid semantic version")
     identifiers = tuple(
         (0, int(part)) if part.isdigit() else (1, part)
-        for part in prerelease.split(".")
+        for part in parts
     )
     return int(major), int(minor), int(patch), 0, identifiers
 
@@ -81,6 +87,10 @@ class GitHubReleaseClient:
             if not isinstance(tag, str) or not _TAG_PATTERN.fullmatch(tag):
                 continue
             version = tag[1:] if tag.startswith("v") else tag
+            try:
+                _version_key(version)
+            except ValueError:
+                continue
             releases.append(
                 {
                     "tag": tag,
