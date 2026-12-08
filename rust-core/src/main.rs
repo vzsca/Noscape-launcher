@@ -17,13 +17,21 @@ use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::from_env()?;
+    let configured_level = match settings.log_level.as_str() {
+        "critical" | "error" => "error",
+        "warning" | "warn" => "warn",
+        "debug" => "debug",
+        "trace" => "trace",
+        _ => "info",
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(configured_level)),
         )
         .init();
 
-    let settings = Settings::from_env()?;
     if settings.state_db != ":memory:" {
         if let Some(parent) = Path::new(&settings.state_db).parent() {
             if !parent.as_os_str().is_empty() {
