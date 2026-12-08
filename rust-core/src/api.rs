@@ -312,7 +312,10 @@ async fn install_bot(
         .find(|manifest| manifest.bot_id == bot_id)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     if !manifest.installable {
-        return Err(ApiError::new(StatusCode::CONFLICT, "Bot is not installable"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            manifest.availability_note.as_deref().unwrap_or("Bot release is not available"),
+        ));
     }
     validate_core_compatibility(&manifest)?;
     let environment = validate_environment(&manifest, &request.environment)
