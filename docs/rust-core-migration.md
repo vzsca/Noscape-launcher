@@ -18,6 +18,23 @@ The UI is already a small local static server and the frontend is plain HTML/CSS
 | Frontend | HTML, CSS and JavaScript |
 | Development tooling and packaging | Python initially |
 
+## Current implementation
+
+The Rust branch currently serves these compatible routes:
+
+- `GET /api/v1/health`
+- `GET /api/v1/bots`
+- `GET /api/v1/bots/{bot_id}`
+- `GET /api/v1/containers`
+- `POST /api/v1/containers/{container_id}/start`
+- `POST /api/v1/containers/{container_id}/stop`
+- `POST /api/v1/containers/{container_id}/restart`
+- `GET /api/v1/containers/{container_id}/logs?tail=200`
+
+The manifest reader validates the existing JSON contract, ignores symlinks/non-JSON files, rejects duplicate IDs, and returns deterministic bot ordering. Docker listing is filtered by the Noscape ownership label; individual actions and log reads re-inspect ownership before operating on a container. The log tail is bounded.
+
+The Python Core remains the production path for the UI. No proxy switch or production cutover has happened. Install, configuration, releases, update, rollback, deployment snapshot/history and persistent deployment writes are still pending.
+
 ## Compatibility and security requirements
 
 Preserve the existing /api/v1 contract: health, bot catalogue/details, install/configuration, releases/update, rollback, deployment snapshot/history, managed container listing, start/stop/restart and bounded logs.
@@ -36,13 +53,14 @@ Preserve the existing deployment safety rules:
 
 ## Stages
 
-1. Foundation: crate, configuration, Docker connectivity, manifest model/validation, SQLite schema, health endpoint.
-2. Contract parity: port API schemas and error mappings; run identical JSON contract tests against both implementations.
-3. Read-only Docker operations: managed container listing, inspection and bounded logs.
-4. Deployment engine: install/configure/update/rollback with per-bot serialization and failure recovery.
-5. Release discovery: migrate the allowlisted GitHub Releases client.
-6. UI cutover: change the Python proxy target only after complete endpoint parity and integration tests.
-7. Retirement: remove Python Core and dependencies only after a stable release and tested rollback path.
+1. **Foundation and read-only parity (in progress):** Rust crate, loopback configuration, Docker connectivity, manifest model/validation, existing SQLite schema, health, catalogue, managed container listing/actions/logs.
+2. **Persistent read API:** deployment snapshot and history endpoints, preserving the existing SQLite schema and response shapes.
+3. **Release discovery:** migrate the allowlisted GitHub Releases client with the same stable/prerelease filtering and semantic-version ordering.
+4. **Deployment engine:** port install/configuration/update/rollback, including exact image digest pinning, named-volume ownership, security options, health gates, per-bot serialization and failure recovery.
+5. **Contract parity:** run the same JSON API contract tests against Python and Rust, including error statuses and response payloads.
+6. **Docker integration:** run end-to-end install/update/rollback tests against a disposable Docker environment and verify recovery behavior.
+7. **UI cutover:** change the Python proxy target only after complete endpoint parity and integration tests pass.
+8. **Retirement:** remove Python Core and its dependencies only after a stable release and tested rollback path.
 
 ## Non-goals
 
