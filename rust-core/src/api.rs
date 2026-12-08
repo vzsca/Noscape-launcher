@@ -244,7 +244,7 @@ fn manifest_for_release(
 ) -> Result<BotManifest, ApiError> {
     static RELEASE_VERSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let version_pattern = RELEASE_VERSION.get_or_init(|| {
-        regex::Regex::new(r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$")
+        regex::Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
             .expect("constant release version regex")
     });
     if !version_pattern.is_match(version) {
