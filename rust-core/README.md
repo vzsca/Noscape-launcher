@@ -17,6 +17,9 @@ Implemented API routes:
 - `GET /api/v1/bots/{bot_id}/history?limit=20`
 - `GET /api/v1/bots/{bot_id}/releases?include_prereleases=false`
 - `POST /api/v1/bots/{bot_id}/install`
+- `POST /api/v1/bots/{bot_id}/configuration`
+- `POST /api/v1/bots/{bot_id}/update`
+- `POST /api/v1/bots/{bot_id}/rollback`
 - `GET /api/v1/containers`
 - `POST /api/v1/containers/{container_id}/start`
 - `POST /api/v1/containers/{container_id}/stop`
@@ -29,7 +32,7 @@ The first Rust install flow validates manifest-defined environment variables, pu
 
 The SQLite adapter preserves the existing `deployments` and `deployment_history` tables. It supports atomic current-state/history writes and reads for current deployment, previous deployment, and bounded history. The GitHub Releases client only accepts repositories in the `vzsca` namespace, uses an 8-second timeout, excludes drafts and excludes prereleases by default, validates versions with SemVer, sorts releases descending, and marks the active version.
 
-The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Initial installation is now ported. Configuration updates, version updates and rollback orchestration are still pending.
+The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Installation, configuration updates, version updates and rollback are implemented. The update route validates the requested stable GitHub Release version; configuration updates preserve the existing deployment version while applying declared settings. Contract-level tests cover requested-version selection, prerelease rejection, install response shape and missing-catalogue behavior.
 
 ## Run locally
 
