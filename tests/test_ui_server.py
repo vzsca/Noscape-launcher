@@ -52,7 +52,19 @@ def test_ui_serves_index_and_security_headers():
         _close(server, thread)
 
 
-@pytest.mark.parametrize("path", ["/dashboard", "/catalogue", "/containers", "/health", "/status", "/settings", "/login", "/bots/sample-bot"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dashboard",
+        "/catalogue",
+        "/containers",
+        "/health",
+        "/status",
+        "/settings",
+        "/login",
+        "/bots/sample-bot",
+    ],
+)
 def test_client_side_routes_serve_the_app_shell(path):
     server, thread = _serve()
     try:
@@ -66,7 +78,8 @@ def test_client_side_routes_serve_the_app_shell(path):
 def test_static_modules_are_served_with_javascript_content_type():
     server, thread = _serve()
     try:
-        with urlopen(f"http://127.0.0.1:{server.server_port}/assets/js/main.js", timeout=2) as response:
+        url = f"http://127.0.0.1:{server.server_port}/assets/js/main.js"
+        with urlopen(url, timeout=2) as response:
             assert "javascript" in response.headers.get("Content-Type", "")
             assert "startRouter" in response.read().decode("utf-8")
     finally:
