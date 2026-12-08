@@ -234,6 +234,10 @@ def main() -> None:
                     f"/api/v1/bots/{BOT_ID}/update", {"version": "v2"}, 422,
                 ),
                 (
+                    "update missing deployment", "POST",
+                    f"/api/v1/bots/{BOT_ID}/update", {"version": "1.2.3"}, 404,
+                ),
+                (
                     "missing rollback deployment", "POST",
                     f"/api/v1/bots/{BOT_ID}/rollback", None, 404,
                 ),
@@ -283,6 +287,7 @@ def main() -> None:
                 "missing deployment",
                 "not-installable bot",
                 "missing rollback deployment",
+                "update missing deployment",
                 "missing container start",
                 "missing container stop",
                 "missing container restart",
