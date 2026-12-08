@@ -704,7 +704,7 @@ impl IntoResponse for ApiError {
 mod tests {
     use super::load_manifests;
     use axum::http::StatusCode;
-    use crate::{manifest::BotManifest, releases::ReleaseInfo};
+    use crate::{manifest::BotManifest, releases::{ReleaseError, ReleaseInfo}};
     use std::fs;
     use tempfile::tempdir;
 
@@ -878,6 +878,29 @@ mod tests {
         );
         assert_eq!(recovery_failed.status, StatusCode::SERVICE_UNAVAILABLE);
         assert!(recovery_failed.detail.contains("manual intervention"));
+    }
+
+    #[test]
+    fn release_errors_match_python_provider_contract() {
+        let invalid_repository = super::ApiError::from_release(ReleaseError::InvalidRepository);
+        assert_eq!(invalid_repository.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            invalid_repository.detail,
+            "Release repository must be in the vzsca namespace"
+        );
+
+        let missing_repository = super::ApiError::from_release(
+            ReleaseError::RepositoryNotFound("vzsca/missing".to_owned()),
+        );
+        assert_eq!(missing_repository.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            missing_repository.detail,
+            "GitHub release repository is unavailable: vzsca/missing"
+        );
+
+        let invalid_response = super::ApiError::from_release(ReleaseError::InvalidResponse);
+        assert_eq!(invalid_response.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(invalid_response.detail, "Unable to retrieve GitHub Releases");
     }
 
     #[test]
