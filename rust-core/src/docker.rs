@@ -1,7 +1,7 @@
 #![allow(deprecated)]
 
 use bollard::{
-    container::{Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
+    container::{Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions, LogsOptions, RemoveContainerOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
     image::CreateImageOptions,
     volume::CreateVolumeOptions,
     errors::Error,
@@ -240,6 +240,24 @@ impl DockerRuntime {
             volume_names,
             state: "running".to_owned(),
         })
+    }
+
+
+    /// Remove a deployment container only after verifying its Noscape and bot ownership labels.
+    pub async fn remove_bot_container(
+        &self,
+        container_id: &str,
+        bot_id: &str,
+    ) -> Result<(), DockerRuntimeError> {
+        let inspected = self.inspect_managed(container_id).await?;
+        let labels = inspected.config.as_ref().and_then(|config| config.labels.as_ref());
+        if !labels.and_then(|values| values.get(BOT_ID_LABEL)).is_some_and(|value| value == bot_id) {
+            return Err(DockerRuntimeError::NotManaged);
+        }
+        self.client.remove_container(container_id, Some(RemoveContainerOptions {
+            force: true, v: false, link: false,
+        })).await?;
+        Ok(())
     }
 
     pub async fn ping(&self) -> bool {
