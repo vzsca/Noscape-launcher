@@ -335,6 +335,6 @@ mod tests {
         fs::write(directory.path().join("sample-bot.json"), invalid)
             .expect("write invalid manifest");
 
-        assert!(load_manifests(&directory.path().to_path_buf()).is_err());
+        assert!(load_manifests(directory.path()).is_err());
     }
 }
