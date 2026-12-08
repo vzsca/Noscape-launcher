@@ -45,6 +45,8 @@ pub enum DockerRuntimeError {
     UnsupportedAction,
     #[error("Bot is already installed")]
     AlreadyInstalled,
+    #[error("Named volume is not owned by the requested bot")]
+    VolumeOwnership,
     #[error("Pulled image has invalid metadata")]
     InvalidImageMetadata,
     #[error("Pulled image does not expose a verifiable repository digest")]
@@ -154,6 +156,16 @@ impl DockerRuntime {
                 driver_opts: HashMap::new(),
                 labels: volume_labels,
             })).await?;
+            let inspected_volume = self.client.inspect_volume(&name).await?;
+            let volume_json = serde_json::to_value(inspected_volume)
+                .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+            let labels = volume_json.get("Labels").and_then(serde_json::Value::as_object);
+            if !labels.is_some_and(|labels| {
+                labels.get(MANAGED_LABEL).and_then(serde_json::Value::as_str) == Some("true")
+                    && labels.get(BOT_ID_LABEL).and_then(serde_json::Value::as_str) == Some(manifest.bot_id.as_str())
+            }) {
+                return Err(DockerRuntimeError::VolumeOwnership);
+            }
             binds.push(format!("{}:{}:{}", name, volume.target, if volume.read_only { "ro" } else { "rw" }));
             volume_names.push(name);
         }
@@ -214,7 +226,7 @@ impl DockerRuntime {
         }.await;
 
         if let Err(error) = startup {
-            let _ = self.client.remove_container(&created.id, None).await;
+            let _ = self.client.remove_container(&created.id, None::<bollard::query_parameters::RemoveContainerOptions>).await;
             return Err(error);
         }
 
