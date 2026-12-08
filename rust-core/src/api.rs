@@ -1,6 +1,6 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
-    deployment::{try_lock_bot, validate_environment, DeploymentError},
+    deployment::{try_lock_bot, validate_environment, merge_update_environment, DeploymentError},
     store::{DeploymentHistoryEntry, DeploymentStore, DeploymentWrite, StoreError},
     releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
     manifest::BotManifest,
@@ -38,6 +38,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/bots/{bot_id}/history", get(get_bot_history))
         .route("/api/v1/bots/{bot_id}/releases", get(list_bot_releases))
         .route("/api/v1/bots/{bot_id}/install", post(install_bot))
+        .route("/api/v1/bots/{bot_id}/update", post(update_bot))
+        .route("/api/v1/bots/{bot_id}/rollback", post(rollback_bot))
         .route("/api/v1/containers", get(list_containers))
         .route("/api/v1/containers/{container_id}/start", post(start_container))
         .route("/api/v1/containers/{container_id}/stop", post(stop_container))
@@ -236,6 +238,122 @@ async fn install_bot(
     Ok(Json(installed))
 }
 
+
+async fn update_bot(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<InstallRequest>,
+) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let manifest = load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let current = state.store.get_current(&bot_id).await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
+
+    let existing_environment = state.docker.deployment_environment(
+        &current.container_id, &bot_id, &current.version, &current.image_digest,
+    ).await.map_err(ApiError::from_docker)?;
+    let environment = merge_update_environment(&manifest, &existing_environment, &request.environment)
+        .map_err(ApiError::from_deployment)?;
+    if current.version == manifest.version && request.environment.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The requested bot version is already installed; provide configuration changes to recreate it",
+        ));
+    }
+
+    let updated = state.docker.update_bot(
+        &manifest, &current.container_id, &current.version, &current.image_digest, &environment,
+    ).await.map_err(ApiError::from_docker)?;
+    let write = DeploymentWrite {
+        bot_id: &updated.bot_id,
+        container_id: &updated.container_id,
+        container_name: &updated.container_name,
+        version: &updated.version,
+        image: &updated.image,
+        image_digest: &updated.image_digest,
+        volume_names: &updated.volume_names,
+        status: &updated.state,
+        action: "update",
+    };
+    if let Err(error) = state.store.record_deployment(write).await {
+        tracing::error!(error = %error, bot_id = %bot_id, "Updated deployment could not be recorded");
+        if let Err(recovery_error) = state.docker.recover_failed_update(
+            &updated.container_id, &current.container_id, &bot_id,
+        ).await {
+            tracing::error!(error = %recovery_error, bot_id = %bot_id, "Update recovery failed");
+        }
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Deployment state could not be saved; recovery was attempted",
+        ));
+    }
+    Ok(Json(updated))
+}
+
+async fn rollback_bot(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let current = state.store.get_current(&bot_id).await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
+    let previous = state.store.get_previous(&bot_id, &current.container_id).await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "No previous deployment is available"))?;
+
+    state.docker.rollback_bot(
+        &bot_id,
+        &current.container_id, &current.version, &current.image_digest,
+        &previous.container_id, &previous.version, &previous.image_digest,
+    ).await.map_err(ApiError::from_docker)?;
+
+    let result = crate::docker::InstalledBot {
+        bot_id: bot_id.clone(),
+        container_id: previous.container_id.clone(),
+        container_name: previous.container_name.clone(),
+        version: previous.version.clone(),
+        image: previous.image.clone(),
+        image_digest: previous.image_digest.clone(),
+        volume_names: previous.volume_names.clone(),
+        state: "running".to_owned(),
+    };
+    let write = DeploymentWrite {
+        bot_id: &result.bot_id,
+        container_id: &result.container_id,
+        container_name: &result.container_name,
+        version: &result.version,
+        image: &result.image,
+        image_digest: &result.image_digest,
+        volume_names: &result.volume_names,
+        status: &result.state,
+        action: "rollback",
+    };
+    if let Err(error) = state.store.record_deployment(write).await {
+        tracing::error!(error = %error, bot_id = %bot_id, "Rollback state could not be recorded");
+        if let Err(recovery_error) = state.docker.rollback_bot(
+            &bot_id,
+            &previous.container_id, &previous.version, &previous.image_digest,
+            &current.container_id, &current.version, &current.image_digest,
+        ).await {
+            tracing::error!(error = %recovery_error, bot_id = %bot_id, "Rollback recovery failed");
+        }
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Rollback state could not be saved; recovery was attempted",
+        ));
+    }
+    Ok(Json(result))
+}
+
 async fn list_containers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ContainerSummary>>, ApiError> {
@@ -350,7 +468,9 @@ impl ApiError {
             | DockerRuntimeError::HealthcheckTimeout
             | DockerRuntimeError::ContainerNotRunning
             | DockerRuntimeError::InvalidHealthStatus
-            | DockerRuntimeError::VolumeOwnership =>
+            | DockerRuntimeError::VolumeOwnership
+            | DockerRuntimeError::PreviousDeploymentRunning
+            | DockerRuntimeError::RecoveryFailed =>
                 Self::new(StatusCode::BAD_GATEWAY, "Bot image failed deployment validation"),
         }
     }
