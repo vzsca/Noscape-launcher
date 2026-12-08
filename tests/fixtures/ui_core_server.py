@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 import uvicorn
 
 from noscape_core.api import create_app
@@ -26,16 +24,35 @@ class BrowserSmokeRuntime:
         }]
 
     def start(self, container_id: str) -> dict:
-        return {"id": container_id, "name": "noscape-sample-bot", "state": "running", "action": "start"}
+        return {
+            "id": container_id,
+            "name": "noscape-sample-bot",
+            "state": "running",
+            "action": "start",
+        }
 
     def stop(self, container_id: str) -> dict:
-        return {"id": container_id, "name": "noscape-sample-bot", "state": "exited", "action": "stop"}
+        return {
+            "id": container_id,
+            "name": "noscape-sample-bot",
+            "state": "exited",
+            "action": "stop",
+        }
 
     def restart(self, container_id: str) -> dict:
-        return {"id": container_id, "name": "noscape-sample-bot", "state": "running", "action": "restart"}
+        return {
+            "id": container_id,
+            "name": "noscape-sample-bot",
+            "state": "running",
+            "action": "restart",
+        }
 
     def logs(self, container_id: str, tail: int = 200) -> dict:
-        return {"id": container_id, "name": "noscape-sample-bot", "lines": ["browser smoke fixture"]}
+        return {
+            "id": container_id,
+            "name": "noscape-sample-bot",
+            "lines": ["browser smoke fixture"],
+        }
 
 
 def main() -> None:
