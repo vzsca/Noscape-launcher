@@ -621,7 +621,19 @@ impl DockerRuntime {
             _ => return Err(DockerRuntimeError::UnsupportedAction),
         }
 
-        let inspected = self.inspect_managed(container_id).await?;
+        let inspected = self.inspect_managed(container_id).await.map_err(|error| {
+            match error {
+                DockerRuntimeError::Unavailable(error)
+                | DockerRuntimeError::Operation(error) => DockerRuntimeError::Operation(error),
+                DockerRuntimeError::NotFound => DockerRuntimeError::Operation(
+                    Error::DockerResponseServerError {
+                        status_code: 404,
+                        message: "Container disappeared after the action".to_owned(),
+                    },
+                ),
+                other => other,
+            }
+        })?;
         Ok(ContainerAction {
             id: inspected.id.unwrap_or_else(|| container_id.to_owned()),
             name: inspected.name.unwrap_or_default().trim_start_matches('/').to_owned(),
@@ -808,6 +820,52 @@ mod recovery_tests {
         server.abort();
         let recorded = calls.lock().await.clone();
         (result, recorded)
+    }
+
+    async fn run_docker_error_request(
+        status: StatusCode,
+        inspect: bool,
+    ) -> Result<(), DockerRuntimeError> {
+        let app = Router::new()
+            .fallback(any(move || async move {
+                json_response(status, serde_json::json!({"message": "injected Docker error"}))
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Docker API");
+        let address = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock Docker API server");
+        });
+        let client = Docker::connect_with_http(
+            &format!("http://{address}"),
+            4,
+            API_DEFAULT_VERSION,
+        )
+        .expect("connect Bollard to mock Docker API");
+        let runtime = DockerRuntime { client };
+        let result = if inspect {
+            runtime.inspect_managed("container").await.map(|_| ())
+        } else {
+            runtime.list_managed().await.map(|_| ())
+        };
+        server.abort();
+        result
+    }
+
+    #[tokio::test]
+    async fn inspect_distinguishes_missing_container_from_daemon_failure() {
+        let missing = run_docker_error_request(StatusCode::NOT_FOUND, true).await;
+        assert!(matches!(missing, Err(DockerRuntimeError::NotFound)));
+
+        let unavailable = run_docker_error_request(StatusCode::INTERNAL_SERVER_ERROR, true).await;
+        assert!(matches!(unavailable, Err(DockerRuntimeError::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn container_listing_reports_daemon_failure_as_unavailable() {
+        let result = run_docker_error_request(StatusCode::INTERNAL_SERVER_ERROR, false).await;
+        assert!(matches!(result, Err(DockerRuntimeError::Unavailable(_))));
     }
 
     #[tokio::test]
