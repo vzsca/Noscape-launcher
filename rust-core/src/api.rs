@@ -155,8 +155,11 @@ struct HistoryQuery {
 async fn get_bot_history(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
-    Query(query): Query<HistoryQuery>,
+    query: Result<Query<HistoryQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<DeploymentHistoryEntry>>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid query parameters")
+    })?;
     load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -178,8 +181,11 @@ struct ReleasesQuery {
 async fn list_bot_releases(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
-    Query(query): Query<ReleasesQuery>,
+    query: Result<Query<ReleasesQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<ReleaseInfo>>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid query parameters")
+    })?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -545,8 +551,11 @@ struct LogsQuery {
 async fn container_logs(
     State(state): State<AppState>,
     Path(container_id): Path<String>,
-    Query(query): Query<LogsQuery>,
+    query: Result<Query<LogsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<ContainerLogs>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid query parameters")
+    })?;
     let tail = query.tail.unwrap_or(200);
     if !(1..=1000).contains(&tail) {
         return Err(ApiError::new(
