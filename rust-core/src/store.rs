@@ -113,6 +113,18 @@ pub struct DeploymentStore {
     pool: SqlitePool,
 }
 
+pub struct DeploymentWrite<'a> {
+    pub bot_id: &'a str,
+    pub container_id: &'a str,
+    pub container_name: &'a str,
+    pub version: &'a str,
+    pub image: &'a str,
+    pub image_digest: &'a str,
+    pub volume_names: &'a [String],
+    pub status: &'a str,
+    pub action: &'a str,
+}
+
 impl DeploymentStore {
     pub async fn connect(database_path: &str) -> Result<Self, StoreError> {
         let options = if database_path == ":memory:" {
@@ -159,18 +171,12 @@ impl DeploymentStore {
 
     pub async fn record_deployment(
         &self,
-        bot_id: &str,
-        container_id: &str,
-        container_name: &str,
-        version: &str,
-        image: &str,
-        image_digest: &str,
-        volume_names: &[String],
-        status: &str,
-        action: &str,
+        deployment: DeploymentWrite<'_>,
     ) -> Result<(), StoreError> {
         let timestamp = chrono::Utc::now().to_rfc3339();
-        let volumes_json = serde_json::to_string(&volume_names)?;
+        let mut sorted_volumes = deployment.volume_names.to_vec();
+        sorted_volumes.sort();
+        let volumes_json = serde_json::to_string(&sorted_volumes)?;
         let mut transaction = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO deployments (
@@ -187,14 +193,14 @@ impl DeploymentStore {
                 status=excluded.status,
                 deployed_at=excluded.deployed_at",
         )
-        .bind(bot_id)
-        .bind(container_id)
-        .bind(container_name)
-        .bind(version)
-        .bind(image)
-        .bind(image_digest)
+        .bind(deployment.bot_id)
+        .bind(deployment.container_id)
+        .bind(deployment.container_name)
+        .bind(deployment.version)
+        .bind(deployment.image)
+        .bind(deployment.image_digest)
         .bind(&volumes_json)
-        .bind(status)
+        .bind(deployment.status)
         .bind(&timestamp)
         .execute(&mut *transaction)
         .await?;
@@ -205,15 +211,15 @@ impl DeploymentStore {
                 image_digest, volume_names_json, status, recorded_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(bot_id)
-        .bind(action)
-        .bind(container_id)
-        .bind(container_name)
-        .bind(version)
-        .bind(image)
-        .bind(image_digest)
+        .bind(deployment.bot_id)
+        .bind(deployment.action)
+        .bind(deployment.container_id)
+        .bind(deployment.container_name)
+        .bind(deployment.version)
+        .bind(deployment.image)
+        .bind(deployment.image_digest)
         .bind(&volumes_json)
-        .bind(status)
+        .bind(deployment.status)
         .bind(&timestamp)
         .execute(&mut *transaction)
         .await?;
@@ -281,7 +287,7 @@ impl DeploymentStore {
 
 #[cfg(test)]
 mod tests {
-    use super::DeploymentStore;
+    use super::{DeploymentStore, DeploymentWrite};
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -292,17 +298,17 @@ mod tests {
             .await
             .expect("initialize store");
 
-        store.record_deployment(
-            "sample-bot", "container-old", "sample-old", "1.0.0",
-            "ghcr.io/vzsca/sample-bot:1.0.0", "sha256:old",
-            &["noscape-sample-bot-data".to_owned()], "running", "install",
-        ).await.expect("record initial deployment");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-old", container_name: "sample-old",
+            version: "1.0.0", image: "ghcr.io/vzsca/sample-bot:1.0.0", image_digest: "sha256:old",
+            volume_names: &["noscape-sample-bot-data".to_owned()], status: "running", action: "install",
+        }).await.expect("record initial deployment");
 
-        store.record_deployment(
-            "sample-bot", "container-new", "sample-new", "1.1.0",
-            "ghcr.io/vzsca/sample-bot:1.1.0", "sha256:new",
-            &["noscape-sample-bot-data".to_owned()], "running", "update",
-        ).await.expect("record update");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-new", container_name: "sample-new",
+            version: "1.1.0", image: "ghcr.io/vzsca/sample-bot:1.1.0", image_digest: "sha256:new",
+            volume_names: &["noscape-sample-bot-data".to_owned()], status: "running", action: "update",
+        }).await.expect("record update");
 
         let current = store.get_current("sample-bot").await
             .expect("read current deployment").expect("current deployment exists");
