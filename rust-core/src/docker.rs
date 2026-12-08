@@ -1,5 +1,5 @@
 use bollard::{
-    container::{ListContainersOptions, LogsOptions},
+    container::{InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
     errors::Error,
     models::ContainerSummary as DockerContainerSummary,
     Docker,
@@ -83,7 +83,7 @@ impl DockerRuntime {
         &self,
         container_id: &str,
     ) -> Result<bollard::models::ContainerInspectResponse, DockerRuntimeError> {
-        let inspected = match self.client.inspect_container(container_id, None).await {
+        let inspected = match self.client.inspect_container(container_id, None::<InspectContainerOptions>).await {
             Ok(value) => value,
             Err(Error::DockerResponseServerError { status_code: 404, .. }) => {
                 return Err(DockerRuntimeError::NotFound);
@@ -111,9 +111,9 @@ impl DockerRuntime {
     ) -> Result<ContainerAction, DockerRuntimeError> {
         self.inspect_managed(container_id).await?;
         match action {
-            "start" => self.client.start_container::<String>(container_id, None).await?,
-            "stop" => self.client.stop_container(container_id, Some(10)).await?,
-            "restart" => self.client.restart_container(container_id, Some(10)).await?,
+            "start" => self.client.start_container(container_id, Some(StartContainerOptions::<String>::default())).await?,
+            "stop" => self.client.stop_container(container_id, Some(StopContainerOptions { t: 10 })).await?,
+            "restart" => self.client.restart_container(container_id, Some(RestartContainerOptions { t: 10 })).await?,
             _ => return Err(DockerRuntimeError::UnsupportedAction),
         }
 
