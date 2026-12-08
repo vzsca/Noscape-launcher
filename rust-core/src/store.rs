@@ -157,6 +157,71 @@ impl DeploymentStore {
         Ok(Self { pool })
     }
 
+    pub async fn record_deployment(
+        &self,
+        bot_id: &str,
+        container_id: &str,
+        container_name: &str,
+        version: &str,
+        image: &str,
+        image_digest: &str,
+        volume_names: &[String],
+        status: &str,
+        action: &str,
+    ) -> Result<(), StoreError> {
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let volumes_json = serde_json::to_string(&volume_names)?;
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO deployments (
+                bot_id, container_id, container_name, version, image, image_digest,
+                volume_names_json, status, deployed_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(bot_id) DO UPDATE SET
+                container_id=excluded.container_id,
+                container_name=excluded.container_name,
+                version=excluded.version,
+                image=excluded.image,
+                image_digest=excluded.image_digest,
+                volume_names_json=excluded.volume_names_json,
+                status=excluded.status,
+                deployed_at=excluded.deployed_at",
+        )
+        .bind(bot_id)
+        .bind(container_id)
+        .bind(container_name)
+        .bind(version)
+        .bind(image)
+        .bind(image_digest)
+        .bind(&volumes_json)
+        .bind(status)
+        .bind(&timestamp)
+        .execute(&mut *transaction)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO deployment_history (
+                bot_id, action, container_id, container_name, version, image,
+                image_digest, volume_names_json, status, recorded_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(bot_id)
+        .bind(action)
+        .bind(container_id)
+        .bind(container_name)
+        .bind(version)
+        .bind(image)
+        .bind(image_digest)
+        .bind(&volumes_json)
+        .bind(status)
+        .bind(&timestamp)
+        .execute(&mut *transaction)
+        .await?;
+
+        transaction.commit().await?;
+        Ok(())
+    }
+
     pub async fn get_current(
         &self,
         bot_id: &str,
