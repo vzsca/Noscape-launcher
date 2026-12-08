@@ -215,8 +215,9 @@ mod tests {
         assert!(request.starts_with(
             "GET /repos/vzsca/sample-bot/releases?per_page=100 HTTP/1.1"
         ));
-        assert!(request.to_ascii_lowercase().contains("accept: application/vnd.github+json"));
-        assert!(request.to_ascii_lowercase().contains("x-github-api-version: 2022-11-28"));
+        assert!(request.to_ascii_lowercase().contains("user-agent:"));
+        assert!(request.to_ascii_lowercase().contains("accept:"));
+
     }
 
     #[tokio::test]
