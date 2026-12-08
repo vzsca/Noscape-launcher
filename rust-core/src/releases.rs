@@ -1,0 +1,125 @@
+use regex::Regex;
+use reqwest::{header, Client, StatusCode};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use std::{sync::OnceLock, time::Duration};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ReleaseError {
+    #[error("Release repository must be in the vzsca namespace")]
+    InvalidRepository,
+    #[error("GitHub release repository is unavailable")]
+    RepositoryNotFound,
+    #[error("GitHub Releases request failed")]
+    Request(#[from] reqwest::Error),
+    #[error("GitHub returned an invalid Releases response")]
+    InvalidResponse,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitHubRelease {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    tag_name: Option<String>,
+    name: Option<String>,
+    body: Option<String>,
+    published_at: Option<String>,
+    html_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReleaseInfo {
+    pub tag: String,
+    pub version: String,
+    pub name: String,
+    pub body: String,
+    pub prerelease: bool,
+    pub published_at: Option<String>,
+    pub html_url: Option<String>,
+    pub image: String,
+    pub current: bool,
+}
+
+#[derive(Clone)]
+pub struct GitHubReleaseClient {
+    client: Client,
+}
+
+impl GitHubReleaseClient {
+    pub fn new() -> Result<Self, ReleaseError> {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/vnd.github+json"),
+        );
+        headers.insert(
+            "X-GitHub-Api-Version",
+            header::HeaderValue::from_static("2022-11-28"),
+        );
+        let client = Client::builder()
+            .timeout(Duration::from_secs(8))
+            .user_agent("Noscape-Launcher")
+            .default_headers(headers)
+            .build()?;
+        Ok(Self { client })
+    }
+
+    pub async fn list_releases(
+        &self,
+        repository: &str,
+        bot_id: &str,
+        current_version: &str,
+        include_prereleases: bool,
+    ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
+        static REPOSITORY: OnceLock<Regex> = OnceLock::new();
+        static TAG: OnceLock<Regex> = OnceLock::new();
+        let repository_pattern = REPOSITORY.get_or_init(|| {
+            Regex::new(r"^vzsca/[A-Za-z0-9._-]{1,100}$").expect("constant regex")
+        });
+        let tag_pattern = TAG.get_or_init(|| {
+            Regex::new(r"^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z.-]+))?$")
+                .expect("constant regex")
+        });
+        if !repository_pattern.is_match(repository) {
+            return Err(ReleaseError::InvalidRepository);
+        }
+
+        let url = format!("https://api.github.com/repos/{repository}/releases?per_page=100");
+        let response = self.client.get(url).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(ReleaseError::RepositoryNotFound);
+        }
+        let response = response.error_for_status()?;
+        let payload = response.json::<Vec<GitHubRelease>>().await
+            .map_err(|_| ReleaseError::InvalidResponse)?;
+
+        let mut releases = Vec::new();
+        for item in payload {
+            if item.draft || (item.prerelease && !include_prereleases) {
+                continue;
+            }
+            let Some(tag) = item.tag_name else { continue };
+            if !tag_pattern.is_match(&tag) {
+                continue;
+            }
+            let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+            let Ok(parsed_version) = Version::parse(&version) else { continue };
+            releases.push((parsed_version, ReleaseInfo {
+                tag: tag.clone(),
+                version: version.clone(),
+                name: item.name.filter(|name| !name.is_empty()).unwrap_or(tag),
+                body: item.body.unwrap_or_default(),
+                prerelease: item.prerelease,
+                published_at: item.published_at,
+                html_url: item.html_url,
+                image: format!("ghcr.io/vzsca/{bot_id}:{version}"),
+                current: version == current_version,
+            }));
+        }
+        releases.sort_by(|left, right| right.0.cmp(&left.0));
+        Ok(releases.into_iter().map(|(_, release)| release).collect())
+    }
+}
