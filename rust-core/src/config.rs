@@ -1,4 +1,4 @@
-use std::{env, net::IpAddr, str::FromStr};
+use std::{env, net::IpAddr, path::PathBuf, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -18,6 +18,7 @@ pub struct Settings {
     pub host: IpAddr,
     pub port: u16,
     pub state_db: String,
+    pub manifest_dir: PathBuf,
 }
 
 impl Settings {
@@ -35,7 +36,10 @@ impl Settings {
         if !(1..=65535).contains(&port_num) { return Err(ConfigError::InvalidPort("NOSCAPE_PORT")); }
         let state_db = env::var("NOSCAPE_STATE_DB").unwrap_or_else(|_| "./data/noscape.db".into());
         if state_db.trim().is_empty() { return Err(ConfigError::EmptyDatabasePath); }
-        Ok(Self { host, port: port_num as u16, state_db })
+        let manifest_dir = env::var_os("NOSCAPE_MANIFEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("manifests"));
+        Ok(Self { host, port: port_num as u16, state_db, manifest_dir })
     }
 }
 
