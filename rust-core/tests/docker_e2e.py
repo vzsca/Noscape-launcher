@@ -1,7 +1,8 @@
 """Real Docker Engine E2E for the Rust Core HTTP API.
 
-The workflow publishes a disposable healthchecked image to GHCR, then this
-script starts the compiled Rust Core against the host Docker socket.
+The workflow builds two disposable, versioned images in a local registry. A
+loopback GitHub Releases fixture allows the real update endpoint to be tested
+without depending on an external release or publishing test packages.
 """
 from __future__ import annotations
 
@@ -10,15 +11,42 @@ import os
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
 BOT_ID = "noscape-rust-e2e"
 IMAGE = os.environ["NOSCAPE_RUST_E2E_IMAGE"]
 BINARY = os.environ["NOSCAPE_RUST_CORE_BINARY"]
+INITIAL_VERSION = "0.1.1"
+UPDATE_VERSION = "0.1.2"
+
+
+class ReleaseHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != f"/repos/vzsca/{BOT_ID}/releases?per_page=100":
+            self.send_response(404)
+            self.end_headers()
+            return
+        payload = [
+            {"tag_name": "v0.1.1", "name": "E2E 0.1.1", "draft": False,
+             "prerelease": False, "body": "Initial fixture release."},
+            {"tag_name": "v0.1.2", "name": "E2E 0.1.2", "draft": False,
+             "prerelease": False, "body": "Update fixture release."},
+        ]
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt: str, *args):
+        return
 
 
 def request(base: str, path: str, method: str = "GET", payload=None):
@@ -55,10 +83,23 @@ def wait_for_core(base: str, process: subprocess.Popen):
     raise TimeoutError("Rust Core did not become healthy with Docker available")
 
 
+def stop_process(process: subprocess.Popen):
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
 def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+
+    release_server = ThreadingHTTPServer(("127.0.0.1", 0), ReleaseHandler)
+    release_thread = threading.Thread(target=release_server.serve_forever, daemon=True)
+    release_thread.start()
 
     with tempfile.TemporaryDirectory(prefix="noscape-rust-e2e-") as temp:
         root = Path(temp)
@@ -70,9 +111,9 @@ def main():
             "bot_id": BOT_ID,
             "name": "Noscape Rust E2E",
             "description": "Disposable image used by Rust Core Docker integration tests.",
-            "version": IMAGE.rsplit(":", 1)[1],
+            "version": INITIAL_VERSION,
             "image": IMAGE,
-            "release_repository": "vzsca/noscape-rust-e2e",
+            "release_repository": f"vzsca/{BOT_ID}",
             "min_core_version": "0.1.0",
             "environment": [],
             "volumes": [{"name": "data", "target": "/data"}],
@@ -87,6 +128,7 @@ def main():
             "NOSCAPE_PORT": str(port),
             "NOSCAPE_STATE_DB": str(state_db),
             "NOSCAPE_MANIFEST_DIR": str(manifests),
+            "NOSCAPE_GITHUB_API_BASE": f"http://127.0.0.1:{release_server.server_port}",
             "RUST_LOG": "info",
         })
         process = subprocess.Popen(
@@ -94,6 +136,7 @@ def main():
             text=True,
         )
         container_id = None
+        updated_container_id = None
         volume_name = f"noscape-{BOT_ID}-data"
         base = f"http://127.0.0.1:{port}"
         try:
@@ -107,7 +150,7 @@ def main():
             )
             assert status == 201, installed
             container_id = installed["container_id"]
-            assert installed["version"] == manifest["version"]
+            assert installed["version"] == INITIAL_VERSION
             assert installed["state"] == "running"
             assert installed["image_digest"].startswith("sha256:")
 
@@ -129,17 +172,51 @@ def main():
             status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
             assert status == 200
             assert deployment["container_id"] == container_id
-            assert deployment["version"] == manifest["version"]
+            assert deployment["version"] == INITIAL_VERSION
 
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200 and len(history) == 1
             assert history[0]["action"] == "install"
 
-            # Restart the Rust Core process while leaving the Docker container
-            # and named volume intact. The same deployment must be recovered
-            # from SQLite without creating a duplicate container.
-            process.terminate()
-            process.wait(timeout=10)
+            # Exercise the actual release lookup, image replacement and rollback
+            # against two tags in the disposable local registry.
+            status, updated = request(
+                base, f"/api/v1/bots/{BOT_ID}/update", "POST",
+                {"version": UPDATE_VERSION, "environment": {}},
+            )
+            assert status == 200, updated
+            updated_container_id = updated["container_id"]
+            assert updated_container_id != container_id
+            assert updated["version"] == UPDATE_VERSION
+            assert updated["state"] == "running"
+
+            status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
+            assert status == 200
+            assert deployment["container_id"] == updated_container_id
+            assert deployment["version"] == UPDATE_VERSION
+
+            status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
+            assert status == 200 and [item["action"] for item in history] == ["install", "update"]
+
+            status, rolled_back = request(
+                base, f"/api/v1/bots/{BOT_ID}/rollback", "POST"
+            )
+            assert status == 200, rolled_back
+            assert rolled_back["container_id"] == container_id
+            assert rolled_back["version"] == INITIAL_VERSION
+            assert rolled_back["state"] == "running"
+
+            status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
+            assert status == 200
+            assert deployment["container_id"] == container_id
+            assert deployment["version"] == INITIAL_VERSION
+
+            status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
+            assert status == 200
+            assert [item["action"] for item in history] == ["install", "update", "rollback"]
+
+            # Restart Rust Core while preserving both Docker containers and SQLite.
+            stop_process(process)
             process = subprocess.Popen(
                 [BINARY], env=env, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True,
@@ -149,30 +226,35 @@ def main():
             status, recovered = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
             assert status == 200
             assert recovered["container_id"] == container_id
-            assert recovered["version"] == manifest["version"]
+            assert recovered["version"] == INITIAL_VERSION
 
             status, recovered_history = request(base, f"/api/v1/bots/{BOT_ID}/history")
-            assert status == 200 and len(recovered_history) == 1
-            assert recovered_history[0]["action"] == "install"
+            assert status == 200
+            assert [item["action"] for item in recovered_history] == [
+                "install", "update", "rollback"
+            ]
 
             status, containers = request(base, "/api/v1/containers")
             assert status == 200
             assert sum(item["id"] == container_id[:12] for item in containers) == 1
+            assert sum(item["id"] == updated_container_id[:12] for item in containers) == 1
 
             print(
                 "Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, "
-                "stop/start/restart, SQLite persistence across Core process restart and history."
+                "stop/start/restart, version update, rollback, SQLite persistence across "
+                "Core restart and deployment history."
             )
         finally:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            stop_process(process)
             if container_id:
                 subprocess.run(
                     ["docker", "rm", "-f", container_id],
+                    check=False,
+                    capture_output=True,
+                )
+            if updated_container_id:
+                subprocess.run(
+                    ["docker", "rm", "-f", updated_container_id],
                     check=False,
                     capture_output=True,
                 )
@@ -185,6 +267,9 @@ def main():
                 output = process.stdout.read()
                 if process.returncode not in (0, -15):
                     print(output)
+            release_server.shutdown()
+            release_server.server_close()
+            release_thread.join(timeout=5)
 
 
 if __name__ == "__main__":
