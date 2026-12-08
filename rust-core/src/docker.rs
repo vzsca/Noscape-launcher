@@ -1075,6 +1075,7 @@ mod rollback_recovery_tests {
         calls: Arc<Mutex<Vec<String>>>,
         fail_current_restore: bool,
         previous_remains_running: bool,
+        previous_stop_attempted: Arc<Mutex<bool>>,
         fail_previous_stop: bool,
     }
 
@@ -1108,7 +1109,7 @@ mod rollback_recovery_tests {
                     "io.noscape.bot-version": "1.0.0",
                     "io.noscape.image-digest": "sha256:old"
                 }},
-                "State": {"Status": if state.previous_remains_running { "running" } else { "exited" }}
+                "State": {"Status": if state.previous_remains_running && *state.previous_stop_attempted.lock().await { "running" } else { "exited" }}
             }));
         }
 
@@ -1124,6 +1125,7 @@ mod rollback_recovery_tests {
         }
 
         if method == "POST" && path.ends_with("/containers/previous/stop") {
+            *state.previous_stop_attempted.lock().await = true;
             if state.fail_previous_stop {
                 return rollback_json(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1176,6 +1178,7 @@ mod rollback_recovery_tests {
                 calls: calls.clone(),
                 fail_current_restore,
                 previous_remains_running,
+                previous_stop_attempted: Arc::new(Mutex::new(false)),
                 fail_previous_stop,
             });
         let listener = TcpListener::bind("127.0.0.1:0")
