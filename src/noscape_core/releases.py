@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 _REPOSITORY_PATTERN = re.compile(r"^vzsca/[A-Za-z0-9._-]{1,100}$")
@@ -81,6 +82,24 @@ class GitHubReleaseClient:
             if not isinstance(tag, str) or not _TAG_PATTERN.fullmatch(tag):
                 continue
             version = tag[1:] if tag.startswith("v") else tag
+            html_url = item.get("html_url")
+            expected_path = f"/{repository}/releases/tag/{tag}"
+            try:
+                parsed_url = urlsplit(html_url) if isinstance(html_url, str) else None
+                if (
+                    parsed_url is None
+                    or parsed_url.scheme != "https"
+                    or parsed_url.netloc != "github.com"
+                    or parsed_url.path != expected_path
+                    or parsed_url.username is not None
+                    or parsed_url.password is not None
+                    or parsed_url.query
+                    or parsed_url.fragment
+                ):
+                    html_url = None
+            except ValueError:
+                html_url = None
+
             releases.append(
                 {
                     "tag": tag,
@@ -89,7 +108,7 @@ class GitHubReleaseClient:
                     "body": item.get("body") or "",
                     "prerelease": prerelease,
                     "published_at": item.get("published_at"),
-                    "html_url": item.get("html_url"),
+                    "html_url": html_url,
                 }
             )
 
