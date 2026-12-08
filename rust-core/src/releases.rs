@@ -75,13 +75,8 @@ impl GitHubReleaseClient {
         include_prereleases: bool,
     ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
         static REPOSITORY: OnceLock<Regex> = OnceLock::new();
-        static TAG: OnceLock<Regex> = OnceLock::new();
         let repository_pattern = REPOSITORY.get_or_init(|| {
             Regex::new(r"^vzsca/[A-Za-z0-9._-]{1,100}$").expect("constant regex")
-        });
-        let tag_pattern = TAG.get_or_init(|| {
-            Regex::new(r"^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z.-]+))?$")
-                .expect("constant regex")
         });
         if !repository_pattern.is_match(repository) {
             return Err(ReleaseError::InvalidRepository);
@@ -102,9 +97,6 @@ impl GitHubReleaseClient {
                 continue;
             }
             let Some(tag) = item.tag_name else { continue };
-            if !tag_pattern.is_match(&tag) {
-                continue;
-            }
             let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
             let Ok(parsed_version) = Version::parse(&version) else { continue };
             releases.push((parsed_version, ReleaseInfo {
