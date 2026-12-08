@@ -16,6 +16,7 @@ Implemented API routes:
 - `GET /api/v1/bots/{bot_id}/deployment`
 - `GET /api/v1/bots/{bot_id}/history?limit=20`
 - `GET /api/v1/bots/{bot_id}/releases?include_prereleases=false`
+- `POST /api/v1/bots/{bot_id}/install`
 - `GET /api/v1/containers`
 - `POST /api/v1/containers/{container_id}/start`
 - `POST /api/v1/containers/{container_id}/stop`
@@ -24,9 +25,11 @@ Implemented API routes:
 
 The manifest reader validates JSON manifests, ignores symlinks/non-JSON files, rejects malformed entries and duplicate bot IDs, and returns deterministic ordering. Docker operations only target containers carrying `io.noscape.managed=true`; each action and log read re-inspects ownership. Log tail is bounded to 1–1000 lines.
 
+The first Rust install flow validates manifest-defined environment variables, pulls the approved GHCR image, verifies its repository digest, pins container creation to the immutable image ID, creates and verifies bot-owned named volumes, applies capability dropping, `no-new-privileges`, init and PID-limit settings, and waits for a required Docker HEALTHCHECK before recording the deployment. Per-bot operations use non-blocking locks. Failed candidate containers are removed; if SQLite persistence fails after startup, ownership-checked cleanup is attempted.
+
 The SQLite adapter preserves the existing `deployments` and `deployment_history` tables. It supports atomic current-state/history writes and reads for current deployment, previous deployment, and bounded history. The GitHub Releases client only accepts repositories in the `vzsca` namespace, uses an 8-second timeout, excludes drafts and excludes prereleases by default, validates versions with SemVer, sorts releases descending, and marks the active version.
 
-The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Install/configuration, update and rollback orchestration are not yet ported.
+The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Initial installation is now ported. Configuration updates, version updates and rollback orchestration are still pending.
 
 ## Run locally
 
