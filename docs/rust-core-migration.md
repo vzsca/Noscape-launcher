@@ -46,7 +46,7 @@ The first update and rollback flows are now implemented. Updates preserve declar
 
 Rollback verifies both containers against their persisted bot/version/digest labels, refuses an unexpectedly running previous container, stops the current deployment, starts the previous one, and records the rollback atomically. If activation or persistence fails, it attempts to restore the prior current deployment. Failed cleanup or recovery is logged and surfaced rather than silently treated as success. Mutating operations use per-bot non-blocking locks.
 
-The Docker integration workflows exercise the existing bot lifecycle; dedicated update/rollback failure-injection tests and live Docker verification of the new Rust endpoints remain required. The Python Core remains the production path for the UI. No proxy switch or production cutover has happened.
+The dedicated Rust Docker Integration workflow now runs the compiled Rust Core against a real Docker Engine. It builds two disposable versioned images in a local registry and a loopback Releases fixture, then verifies install, health gating, managed container operations, logs, version update, rollback, SQLite history-write failure recovery and persistence across Core process restart. It does not publish test images to GHCR. Candidate-cleanup failure and restoration failure injection remain outstanding. The Python Core remains the production path for the UI. No proxy switch or production cutover has happened.
 
 ## Compatibility and security requirements
 
@@ -68,9 +68,9 @@ Preserve the existing deployment safety rules:
 
 1. **Foundation and container parity (implemented; CI green):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
 2. **Persistence and release reads (implemented; CI green):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
-3. **Deployment engine (implemented; deeper failure-injection coverage pending):** installation, configuration/version update and rollback are ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization, stopped previous-container retention and recovery attempts.
+3. **Deployment engine (implemented; deeper failure-injection coverage pending):** installation, configuration/version update and rollback are ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization, stopped previous-container retention and recovery attempts. Real Docker E2E covers successful update/rollback and a SQLite history-write failure that verifies candidate cleanup and restoration of the previous running container.
 4. **Contract parity (in progress):** restore the configuration route, honor the requested stable release version, align install/update/rollback response payloads and install status, and match missing-catalogue behavior. Remaining work: run shared request/response and error-status fixtures against both implementations, including Docker error mapping.
-5. **Docker integration:** run end-to-end install/update/rollback tests against a disposable Docker environment and verify recovery behavior.
+5. **Docker integration (successful lifecycle/update/rollback and SQLite-write recovery implemented):** add failure injection for candidate cleanup failure and restoration failure, and extend recovery verification for Docker daemon errors.
 6. **UI cutover:** change the Python proxy target only after complete endpoint parity and integration tests pass.
 7. **Retirement:** remove Python Core and its dependencies only after a stable release and tested rollback path.
 
