@@ -405,10 +405,11 @@ async fn update_deployment_locked(
             current.status == "running",
         ).await {
             tracing::error!(error = %recovery_error, bot_id = %bot_id, "Update recovery failed");
+            return Err(ApiError::from_docker(DockerRuntimeError::RecoveryFailed));
         }
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Deployment state could not be saved; recovery was attempted",
+            "Deployment state could not be saved; the previous deployment was restored",
         ));
     }
     Ok(Json(updated.into()))
