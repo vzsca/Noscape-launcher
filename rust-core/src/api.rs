@@ -281,11 +281,13 @@ async fn install_bot(
     Json(request): Json<InstallRequest>,
 ) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
-    validate_release_version(&request.version)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    if !manifest.installable {
+        return Err(ApiError::new(StatusCode::CONFLICT, "Bot is not installable"));
+    }
     let environment = validate_environment(&manifest, &request.environment)
         .map_err(ApiError::from_deployment)?;
 
@@ -385,13 +387,14 @@ async fn update_bot(
     Json(request): Json<UpdateRequest>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    validate_release_version(&request.version)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
 
     let repository = manifest.release_repository.as_deref().ok_or_else(|| {
         ApiError::new(StatusCode::CONFLICT, "No release_repository configured for this bot")
