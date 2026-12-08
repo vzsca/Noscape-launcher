@@ -126,6 +126,8 @@ impl DockerRuntime {
         let image_info = self.client.inspect_image(&manifest.image).await?;
         let image_json = serde_json::to_value(&image_info)
             .map_err(|_| DockerRuntimeError::InvalidImageMetadata)?;
+        let image_id = image_json.get("Id").and_then(serde_json::Value::as_str)
+            .ok_or(DockerRuntimeError::InvalidImageMetadata)?.to_owned();
         let repo_digests = image_json.get("RepoDigests").and_then(serde_json::Value::as_array);
         let repository = manifest.image.rsplit_once(':').map(|(name, _)| name)
             .ok_or(DockerRuntimeError::InvalidImageMetadata)?;
@@ -158,7 +160,8 @@ impl DockerRuntime {
 
         let env = environment.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>();
         let config = Config {
-            image: Some(manifest.image.clone()),
+            // Pin the created container to the immutable image ID, not a mutable tag.
+            image: Some(image_id),
             env: Some(env),
             labels: Some(labels),
             host_config: Some(HostConfig {
