@@ -358,11 +358,24 @@ def test_update_endpoint_only_accepts_published_release(tmp_path):
         "release_repository": "vzsca/sample-bot",
     }
     (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="container-12",
+        container_name="noscape-sample-bot-1.2.3",
+        version="1.2.3",
+        image="ghcr.io/vzsca/sample-bot:1.2.3",
+        image_digest="sha256:abc123",
+        volume_names=[],
+    )
     app = create_app(
         lambda: FakeRuntime(),
         lambda: ManifestRegistry(tmp_path),
         lambda runtime: FakeDeploymentService(runtime),
         release_client_factory=FakeReleaseClient,
+        state_store_factory=lambda: store,
     )
     client = TestClient(app)
 
