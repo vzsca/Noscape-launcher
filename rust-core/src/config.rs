@@ -13,6 +13,18 @@ pub enum ConfigError {
     EmptyDatabasePath,
 }
 
+fn parse_loopback_host(value: &str) -> Result<IpAddr, ConfigError> {
+    let normalized = value.trim();
+    if normalized.eq_ignore_ascii_case("localhost") {
+        return Ok(IpAddr::from([127, 0, 0, 1]));
+    }
+    let host = IpAddr::from_str(normalized).map_err(|_| ConfigError::NonLoopbackHost)?;
+    if host == IpAddr::from([127, 0, 0, 1]) || host == IpAddr::from_str("::1").expect("IPv6 loopback") {
+        return Ok(host);
+    }
+    Err(ConfigError::NonLoopbackHost)
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub host: IpAddr,
@@ -24,13 +36,7 @@ pub struct Settings {
 impl Settings {
     pub fn from_env() -> Result<Self, ConfigError> {
         let host_raw = env::var("NOSCAPE_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-        let host_value = if host_raw.trim().eq_ignore_ascii_case("localhost") {
-            "127.0.0.1"
-        } else {
-            host_raw.trim()
-        };
-        let host = IpAddr::from_str(host_value).map_err(|_| ConfigError::NonLoopbackHost)?;
-        if !host.is_loopback() { return Err(ConfigError::NonLoopbackHost); }
+        let host = parse_loopback_host(&host_raw)?;
         let port_raw = env::var("NOSCAPE_PORT").unwrap_or_else(|_| "8765".into());
         let port_num = port_raw.parse::<u32>().map_err(|_| ConfigError::InvalidInteger("NOSCAPE_PORT"))?;
         if !(1..=65535).contains(&port_num) { return Err(ConfigError::InvalidPort("NOSCAPE_PORT")); }
@@ -51,6 +57,16 @@ mod tests {
         assert!(IpAddr::from_str("127.0.0.1").unwrap().is_loopback());
         assert!(IpAddr::from_str("::1").unwrap().is_loopback());
     }
+    #[test]
+    fn loopback_host_allowlist_matches_python_core() {
+        for valid in ["127.0.0.1", "localhost", "LOCALHOST", "::1"] {
+            assert!(parse_loopback_host(valid).is_ok(), "{valid}");
+        }
+        for invalid in ["127.0.0.2", "0.0.0.0", "::", "192.168.1.10", "example.com"] {
+            assert!(matches!(parse_loopback_host(invalid), Err(ConfigError::NonLoopbackHost)), "{invalid}");
+        }
+    }
+
     #[test]
     fn wildcard_address_is_not_loopback() {
         assert!(!IpAddr::from_str("0.0.0.0").unwrap().is_loopback());
