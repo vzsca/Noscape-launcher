@@ -65,6 +65,15 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 }
 
 fn load_manifests(directory: &FsPath) -> Result<Vec<BotManifest>, ApiError> {
+    if !directory.exists() {
+        return Ok(Vec::new());
+    }
+    if !directory.is_dir() {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Bot manifest path must be a directory",
+        ));
+    }
     let entries = fs::read_dir(directory).map_err(|_| {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Bot manifest catalogue is unavailable")
     })?;
@@ -561,6 +570,16 @@ mod tests {
         "version": "1.2.3",
         "image": "ghcr.io/vzsca/sample-bot:1.2.3"
     }"#;
+
+    #[test]
+    fn missing_manifest_directory_is_an_empty_catalogue() {
+        let directory = tempdir().expect("temporary directory");
+        let missing = directory.path().join("not-created");
+
+        let manifests = load_manifests(&missing).expect("missing catalogue is empty");
+
+        assert!(manifests.is_empty());
+    }
 
     #[test]
     fn loads_and_validates_catalogue_manifests() {
