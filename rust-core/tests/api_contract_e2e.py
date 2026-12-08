@@ -305,7 +305,7 @@ def main() -> None:
                             "python_body": py_body,
                             "rust_body": rs_body,
                         })
-                elif (name in payload_cases or name in error_payload_cases) and py_body != rs_body:
+                elif py_body != rs_body:
                     mismatches.append({
                         "case": name,
                         "python_body": py_body,
