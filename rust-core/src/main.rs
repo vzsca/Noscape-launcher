@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod docker;
+mod deployment;
 mod manifest;
 mod releases;
 mod store;
