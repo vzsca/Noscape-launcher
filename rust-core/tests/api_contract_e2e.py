@@ -97,8 +97,14 @@ def main() -> None:
         (manifests / f"{BOT_ID}.json").write_text(json.dumps(manifest), encoding="utf-8")
         # Deliberately make filename order differ from bot_id order. Both APIs
         # must preserve the Python registry's filename-based catalogue ordering.
-        first_by_filename = manifest | {"bot_id": "z-contract-order"}
-        last_by_filename = manifest | {"bot_id": "a-contract-order"}
+        first_by_filename = manifest | {
+            "bot_id": "z-contract-order",
+            "image": "ghcr.io/vzsca/z-contract-order:0.1.1",
+        }
+        last_by_filename = manifest | {
+            "bot_id": "a-contract-order",
+            "image": "ghcr.io/vzsca/a-contract-order:0.1.1",
+        }
         (manifests / "a-first.json").write_text(
             json.dumps(first_by_filename), encoding="utf-8"
         )
