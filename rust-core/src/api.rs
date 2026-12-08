@@ -198,3 +198,57 @@ impl IntoResponse for ApiError {
         (self.status, Json(json!({ "detail": self.detail }))).into_response()
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    const VALID_MANIFEST: &str = r#"{
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.2.3",
+        "image": "ghcr.io/vzsca/sample-bot:1.2.3"
+    }"#;
+
+    #[test]
+    fn loads_and_validates_catalogue_manifests() {
+        let directory = tempdir().expect("temporary directory");
+        fs::write(directory.path().join("sample-bot.json"), VALID_MANIFEST)
+            .expect("write manifest");
+
+        let manifests = load_manifests(&directory.path().to_path_buf())
+            .expect("valid manifest catalogue");
+
+        assert_eq!(manifests.len(), 1);
+        assert_eq!(manifests[0].bot_id, "sample-bot");
+    }
+
+    #[test]
+    fn rejects_duplicate_bot_ids() {
+        let directory = tempdir().expect("temporary directory");
+        fs::write(directory.path().join("one.json"), VALID_MANIFEST)
+            .expect("write first manifest");
+        fs::write(directory.path().join("two.json"), VALID_MANIFEST)
+            .expect("write second manifest");
+
+        let result = load_manifests(&directory.path().to_path_buf());
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_image_references() {
+        let directory = tempdir().expect("temporary directory");
+        let invalid = VALID_MANIFEST.replace(
+            "ghcr.io/vzsca/sample-bot:1.2.3",
+            "docker.io/other/sample-bot:latest"
+        );
+        fs::write(directory.path().join("sample-bot.json"), invalid)
+            .expect("write invalid manifest");
+
+        assert!(load_manifests(&directory.path().to_path_buf()).is_err());
+    }
+}
