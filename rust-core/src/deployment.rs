@@ -1,0 +1,159 @@
+//! Shared deployment invariants used by install, update and rollback workflows.
+//!
+//! Docker orchestration is intentionally added in later slices. Keeping input
+//! validation and per-bot serialization here prevents API handlers from
+//! implementing subtly different safety rules.
+
+use crate::manifest::BotManifest;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+use thiserror::Error;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DeploymentError {
+    #[error("Bot is not installable")]
+    NotInstallable,
+    #[error("Undeclared environment variable: {0}")]
+    UndeclaredEnvironment(String),
+    #[error("Missing required environment variable: {0}")]
+    MissingRequiredEnvironment(String),
+    #[error("Environment value must be a string: {0}")]
+    InvalidEnvironment(String),
+    #[error("Another operation is already running for this bot")]
+    OperationInProgress,
+}
+
+type BotLocks = HashMap<String, Arc<AsyncMutex<()>>>;
+static BOT_LOCKS: OnceLock<Mutex<BotLocks>> = OnceLock::new();
+
+/// Acquire a non-blocking, process-wide lock for one bot ID.
+pub fn try_lock_bot(bot_id: &str) -> Result<OwnedMutexGuard<()>, DeploymentError> {
+    let locks = BOT_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let lock = {
+        let mut locks = locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(locks.entry(bot_id.to_owned()).or_insert_with(|| Arc::new(AsyncMutex::new(()))))
+    };
+    lock.try_lock_owned().map_err(|_| DeploymentError::OperationInProgress)
+}
+
+/// Validate supplied values against the manifest and return only declared keys.
+/// Secrets are accepted as runtime values but are never included in deployment
+/// metadata or logs by this module.
+pub fn validate_environment(
+    manifest: &BotManifest,
+    supplied: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, DeploymentError> {
+    if !manifest.installable {
+        return Err(DeploymentError::NotInstallable);
+    }
+
+    for name in supplied.keys() {
+        if !manifest.environment.iter().any(|item| &item.name == name) {
+            return Err(DeploymentError::UndeclaredEnvironment(name.clone()));
+        }
+    }
+
+    let mut result = HashMap::new();
+    for setting in &manifest.environment {
+        match supplied.get(&setting.name) {
+            Some(value) => {
+                if value.len() > 4096 || value.contains('\0') {
+                    return Err(DeploymentError::InvalidEnvironment(setting.name.clone()));
+                }
+                result.insert(setting.name.clone(), value.clone());
+            }
+            None if setting.default.is_some() => {
+                if let Some(value) = &setting.default {
+                    result.insert(setting.name.clone(), value.clone());
+                }
+            }
+            None if setting.required => {
+                return Err(DeploymentError::MissingRequiredEnvironment(setting.name.clone()));
+            }
+            None => {}
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{BotEnvironmentVariable, BotManifest};
+
+    fn manifest() -> BotManifest {
+        BotManifest {
+            manifest_version: 1,
+            bot_id: "sample-bot".into(),
+            name: "Sample".into(),
+            description: None,
+            version: "1.2.3".into(),
+            image: "ghcr.io/vzsca/sample-bot:1.2.3".into(),
+            release_repository: None,
+            min_core_version: "0.1.0".into(),
+            environment: vec![
+                BotEnvironmentVariable {
+                    name: "BOT_TOKEN".into(), required: true, secret: true,
+                    description: None, default: None,
+                },
+                BotEnvironmentVariable {
+                    name: "LOG_LEVEL".into(), required: false, secret: false,
+                    description: None, default: Some("info".into()),
+                },
+            ],
+            volumes: vec![],
+            healthcheck: None,
+            installable: true,
+            availability_note: None,
+        }
+    }
+
+    #[test]
+    fn validates_required_values_and_applies_defaults() {
+        let supplied = HashMap::from([("BOT_TOKEN".into(), "runtime-secret".into())]);
+        let result = validate_environment(&manifest(), &supplied).unwrap();
+        assert_eq!(result.get("BOT_TOKEN").map(String::as_str), Some("runtime-secret"));
+        assert_eq!(result.get("LOG_LEVEL").map(String::as_str), Some("info"));
+    }
+
+    #[test]
+    fn rejects_unknown_and_missing_values() {
+        let unknown = HashMap::from([("UNDECLARED".into(), "value".into())]);
+        assert!(matches!(
+            validate_environment(&manifest(), &unknown),
+            Err(DeploymentError::UndeclaredEnvironment(_))
+        ));
+        assert_eq!(
+            validate_environment(&manifest(), &HashMap::new()).unwrap_err(),
+            DeploymentError::MissingRequiredEnvironment("BOT_TOKEN".into())
+        );
+    }
+
+    #[test]
+    fn rejects_non_installable_manifest() {
+        let mut value = manifest();
+        value.installable = false;
+        value.availability_note = Some("Not released".into());
+        assert_eq!(
+            validate_environment(&value, &HashMap::new()).unwrap_err(),
+            DeploymentError::NotInstallable
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_or_nul_values() {
+        let oversized = HashMap::from([("BOT_TOKEN".into(), "x".repeat(4097))]);
+        assert!(matches!(
+            validate_environment(&manifest(), &oversized),
+            Err(DeploymentError::InvalidEnvironment(_))
+        ));
+        let nul = HashMap::from([("BOT_TOKEN".into(), "bad\0value".into())]);
+        assert!(matches!(
+            validate_environment(&manifest(), &nul),
+            Err(DeploymentError::InvalidEnvironment(_))
+        ));
+    }
+}
