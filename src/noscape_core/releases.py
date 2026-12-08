@@ -5,10 +5,15 @@ import json
 import re
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 _REPOSITORY_PATTERN = re.compile(r"^vzsca/[A-Za-z0-9._-]{1,100}$")
-_TAG_PATTERN = re.compile(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
+_TAG_PATTERN = re.compile(
+    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:-((?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+)
 
 
 class ReleaseProviderError(RuntimeError):
@@ -26,15 +31,9 @@ def _version_key(version: str) -> tuple[Any, ...]:
     major, minor, patch, prerelease = match.groups()
     if prerelease is None:
         return int(major), int(minor), int(patch), 1, ()
-    parts = prerelease.split(".")
-    if any(
-        not part or (part.isdigit() and len(part) > 1 and part.startswith("0"))
-        for part in parts
-    ):
-        raise ValueError("Invalid semantic version")
     identifiers = tuple(
         (0, int(part)) if part.isdigit() else (1, part)
-        for part in parts
+        for part in prerelease.split(".")
     )
     return int(major), int(minor), int(patch), 0, identifiers
 
@@ -87,10 +86,24 @@ class GitHubReleaseClient:
             if not isinstance(tag, str) or not _TAG_PATTERN.fullmatch(tag):
                 continue
             version = tag[1:] if tag.startswith("v") else tag
+            html_url = item.get("html_url")
+            expected_path = f"/{repository}/releases/tag/{tag}"
             try:
-                _version_key(version)
+                parsed_url = urlsplit(html_url) if isinstance(html_url, str) else None
+                if (
+                    parsed_url is None
+                    or parsed_url.scheme != "https"
+                    or parsed_url.netloc != "github.com"
+                    or parsed_url.path != expected_path
+                    or parsed_url.username is not None
+                    or parsed_url.password is not None
+                    or parsed_url.query
+                    or parsed_url.fragment
+                ):
+                    html_url = None
             except ValueError:
-                continue
+                html_url = None
+
             releases.append(
                 {
                     "tag": tag,
@@ -99,7 +112,7 @@ class GitHubReleaseClient:
                     "body": item.get("body") or "",
                     "prerelease": prerelease,
                     "published_at": item.get("published_at"),
-                    "html_url": item.get("html_url"),
+                    "html_url": html_url,
                 }
             )
 

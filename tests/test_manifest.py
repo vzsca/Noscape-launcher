@@ -22,6 +22,38 @@ def test_manifest_accepts_a_pinned_ghcr_image():
     assert manifest.manifest_version == 1
 
 
+@pytest.mark.parametrize(
+    "version",
+    [
+        "01.2.3",
+        "1.02.3",
+        "1.2.03",
+        "1.2.3-",
+        "1.2.3-alpha..beta",
+        "1.2.3-alpha.",
+        "1.2.3-01",
+        "1.2.3-rc.001",
+    ],
+)
+def test_manifest_rejects_invalid_semver_versions(version):
+    data = valid_manifest(
+        version=version,
+        image=f"ghcr.io/vzsca/sample-bot:{version}",
+    )
+
+    with pytest.raises(ValidationError):
+        BotManifest.model_validate(data)
+
+
+def test_manifest_accepts_valid_semver_prerelease():
+    version = "1.2.3-rc.1"
+    manifest = BotManifest.model_validate(
+        valid_manifest(version=version, image=f"ghcr.io/vzsca/sample-bot:{version}")
+    )
+
+    assert manifest.version == version
+
+
 def test_manifest_rejects_an_image_outside_the_owned_namespace():
     data = valid_manifest(image="docker.io/example/sample-bot:1.2.3")
 

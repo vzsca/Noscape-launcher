@@ -1,0 +1,9 @@
+.settings-card{margin-top:28px;border:1px solid #262629;border-radius:12px;background:var(--surface)}
+.setting{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:16px 18px;border-bottom:1px solid #222}
+.setting strong{display:block;font-size:13px}.setting small{display:block;margin-top:3px;color:#8d8d93;font-size:11px}
+.setting input,.setting select{min-width:200px;padding:8px 10px;border:1px solid #333337;border-radius:8px;background:#161618;color:#e4e4e8;font:inherit;font-size:13px}
+.setting-actions{display:flex;align-items:center;gap:10px;padding:14px 18px}
+.block-title{font-size:13px;margin:34px 0 12px;color:#c9c9ce;font-weight:650}
+.info-list{display:grid;grid-template-columns:150px 1fr;gap:8px 16px;margin:0;font-size:12px}.info-list dt{color:#8d8d93}.info-list dd{margin:0;overflow-wrap:anywhere}
+.muted{color:#8e8e94;font-size:12px}
+@media(max-width:700px){.setting{flex-direction:column;align-items:stretch}}
