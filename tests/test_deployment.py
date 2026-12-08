@@ -46,10 +46,14 @@ class FakeContainer:
 class FakeContainers:
     def __init__(self):
         self.existing = []
+        self.volume_users = []
         self.created = None
         self.kwargs = None
 
-    def list(self, **_kwargs):
+    def list(self, **kwargs):
+        filters = kwargs.get("filters") or {}
+        if "volume" in filters:
+            return self.volume_users
         return self.existing
 
     def create(self, **kwargs):
@@ -176,6 +180,59 @@ def test_install_does_not_leave_a_failed_container_running():
         )
     assert failed.removed
     assert docker.volumes.items["noscape-sample-bot-data"].removed
+
+
+def test_install_preserves_preexisting_owned_volume_when_container_creation_fails():
+    docker = FakeDocker()
+    existing_volume = FakeVolume({
+        "io.noscape.managed": "true",
+        "io.noscape.bot-id": "sample-bot",
+    })
+    docker.volumes.create = lambda **_kwargs: existing_volume
+
+    def fail_create(**_kwargs):
+        raise RuntimeError("container creation failed")
+
+    docker.containers.create = fail_create
+
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    with pytest.raises(DockerOperationFailed):
+        BotDeploymentService(docker).install(
+            make_manifest(), {"DISCORD_TOKEN": "secret"}
+        )
+
+    assert not existing_volume.removed
+
+
+def test_install_keeps_new_volume_if_another_container_uses_it():
+    docker = FakeDocker()
+    docker.containers.volume_users = [object()]
+
+    def fail_start():
+        raise RuntimeError("start failed")
+
+    class FailedContainer:
+        id = "id"
+        name = "name"
+
+        def start(self):
+            fail_start()
+
+        def remove(self, force=False):
+            self.removed = force
+
+    failed = FailedContainer()
+    docker.containers.create = lambda **_kwargs: failed
+
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    with pytest.raises(DockerOperationFailed):
+        BotDeploymentService(docker).install(
+            make_manifest(), {"DISCORD_TOKEN": "secret"}
+        )
+
+    assert not docker.volumes.items["noscape-sample-bot-data"].removed
 
 
 def test_install_rejects_preexisting_volume_not_owned_by_noscape():
