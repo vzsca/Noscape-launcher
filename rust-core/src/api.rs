@@ -837,6 +837,12 @@ mod tests {
 
     #[test]
     fn docker_errors_preserve_availability_vs_operation_status_contract() {
+        let missing = super::ApiError::from_docker(
+            crate::docker::DockerRuntimeError::NotFound("does-not-exist".to_owned()),
+        );
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+        assert_eq!(missing.detail, "Container not found: does-not-exist");
+
         let unavailable = super::ApiError::from_docker(
             crate::docker::DockerRuntimeError::Unavailable(
                 bollard::errors::Error::RequestTimeoutError,
