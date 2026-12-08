@@ -145,7 +145,38 @@ impl GitHubReleaseClient {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_release_version;
+    use super::{parse_release_version, GitHubReleaseClient, ReleaseError};
+    use reqwest::Client;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn mock_github_api(status: &str, body: &'static str) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock GitHub API");
+        let address = listener.local_addr().expect("mock address");
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            let mut request = [0_u8; 4096];
+            let length = stream.read(&mut request).expect("read request");
+            let request = String::from_utf8_lossy(&request[..length]).into_owned();
+            let response = format!(
+                "HTTP/1.1 {status}\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).expect("write response");
+            request
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn client_for(api_base: String) -> GitHubReleaseClient {
+        GitHubReleaseClient {
+            client: Client::builder().build().expect("HTTP client"),
+            api_base,
+        }
+    }
 
     #[test]
     fn release_tags_match_python_semver_format() {
@@ -155,5 +186,47 @@ mod tests {
         for invalid in ["v01.2.3", "1.02.3", "1.2.03", "1.2.3+build.7", "v1", "latest"] {
             assert!(parse_release_version(invalid).is_none(), "{invalid}");
         }
+    }
+
+    #[tokio::test]
+    async fn release_client_filters_and_sorts_real_http_response() {
+        let body = r#"[
+            {"tag_name":"v1.1.0","draft":false,"prerelease":false},
+            {"tag_name":"v2.0.0-rc.1","draft":false,"prerelease":true},
+            {"tag_name":"v1.10.0","draft":false,"prerelease":false},
+            {"tag_name":"v9.0.0","draft":true,"prerelease":false},
+            {"tag_name":"v8.0.0+build.1","draft":false,"prerelease":false}
+        ]"#;
+        let (api_base, server) = mock_github_api("200 OK", body);
+        let client = client_for(api_base);
+
+        let stable = client
+            .list_releases("vzsca/sample-bot", "sample-bot", "1.1.0", false)
+            .await
+            .expect("stable releases");
+        assert_eq!(
+            stable.iter().map(|release| release.version.as_str()).collect::<Vec<_>>(),
+            ["1.10.0", "1.1.0"]
+        );
+        assert!(stable[1].current);
+        assert_eq!(stable[0].image, "ghcr.io/vzsca/sample-bot:1.10.0");
+
+        let request = server.join().expect("mock server thread");
+        assert!(request.starts_with(
+            "GET /repos/vzsca/sample-bot/releases?per_page=100 HTTP/1.1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn release_client_maps_not_found_from_real_http_response() {
+        let (api_base, server) = mock_github_api("404 Not Found", r#"{"message":"Not Found"}"#);
+        let client = client_for(api_base);
+
+        let error = client
+            .list_releases("vzsca/missing", "missing", "", false)
+            .await
+            .expect_err("missing repository");
+        assert!(matches!(error, ReleaseError::RepositoryNotFound));
+        server.join().expect("mock server thread");
     }
 }
