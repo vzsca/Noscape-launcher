@@ -31,7 +31,9 @@ jobs:
         with:
           workspaces: rust-core
       - name: Format Rust sources
-        run: cargo fmt --all
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
       - name: Compile
         run: cargo check --all-targets
       - name: Test
