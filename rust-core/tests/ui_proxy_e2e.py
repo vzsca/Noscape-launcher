@@ -87,6 +87,7 @@ def main() -> None:
             "volumes": [],
             "healthcheck": {"startup_timeout_seconds": 30, "poll_interval_seconds": 0.5},
             "installable": False,
+            "availability_note": "Installation is disabled in this proxy smoke-test fixture.",
         }
         (manifests / f"{BOT_ID}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
