@@ -155,7 +155,7 @@ impl DockerRuntime {
                 driver: "local".to_owned(),
                 driver_opts: HashMap::new(),
                 labels: volume_labels,
-            })).await?;
+            }).await?;
             let inspected_volume = self.client.inspect_volume(&name).await?;
             let volume_json = serde_json::to_value(inspected_volume)
                 .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
