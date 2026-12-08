@@ -64,6 +64,7 @@ impl DockerRuntime {
         self.client.ping().await.is_ok()
     }
 
+    #[allow(deprecated)]
     pub async fn list_managed(&self) -> Result<Vec<ContainerSummary>, DockerRuntimeError> {
         let mut filters = HashMap::new();
         filters.insert("label".to_owned(), vec![format!("{MANAGED_LABEL}=true")]);
@@ -79,6 +80,7 @@ impl DockerRuntime {
         Ok(containers.into_iter().map(serialize_container).collect())
     }
 
+    #[allow(deprecated)]
     async fn inspect_managed(
         &self,
         container_id: &str,
@@ -104,6 +106,7 @@ impl DockerRuntime {
         Ok(inspected)
     }
 
+    #[allow(deprecated)]
     pub async fn act(
         &self,
         container_id: &str,
@@ -130,6 +133,7 @@ impl DockerRuntime {
         })
     }
 
+    #[allow(deprecated)]
     pub async fn logs(
         &self,
         container_id: &str,
@@ -168,7 +172,7 @@ fn serialize_container(container: DockerContainerSummary) -> ContainerSummary {
     let created = container.created.and_then(|timestamp| {
         chrono::DateTime::from_timestamp(timestamp, 0).map(|value| value.to_rfc3339())
     });
-    let state = container.state.unwrap_or_else(|| "unknown".to_owned());
+    let state = container.state.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_owned());
     ContainerSummary {
         id: container.id.unwrap_or_default().chars().take(12).collect(),
         name,
