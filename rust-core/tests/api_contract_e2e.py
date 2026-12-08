@@ -154,6 +154,11 @@ def main() -> None:
                     f"/api/v1/bots/{BOT_ID}/history?limit=101", None, 422,
                 ),
                 (
+                    "releases invalid boolean", "GET",
+                    f"/api/v1/bots/{BOT_ID}/releases?include_prereleases=not-a-boolean",
+                    None, 422,
+                ),
+                (
                     "empty configuration", "POST",
                     f"/api/v1/bots/{BOT_ID}/configuration", {"environment": {}}, 422,
                 ),
