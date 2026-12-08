@@ -1,6 +1,7 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
     store::{DeploymentHistoryEntry, DeploymentStore, StoreError},
+    releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
     manifest::BotManifest,
 };
 use axum::{
@@ -24,6 +25,7 @@ pub struct AppState {
     pub docker: Arc<DockerRuntime>,
     pub manifest_dir: PathBuf,
     pub store: Arc<DeploymentStore>,
+    pub releases: Arc<GitHubReleaseClient>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -33,6 +35,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/bots/{bot_id}", get(get_bot))
         .route("/api/v1/bots/{bot_id}/deployment", get(get_bot_deployment))
         .route("/api/v1/bots/{bot_id}/history", get(get_bot_history))
+        .route("/api/v1/bots/{bot_id}/releases", get(list_bot_releases))
         .route("/api/v1/containers", get(list_containers))
         .route("/api/v1/containers/{container_id}/start", post(start_container))
         .route("/api/v1/containers/{container_id}/stop", post(stop_container))
@@ -153,6 +156,34 @@ async fn get_bot_history(
         .map_err(ApiError::from_store)
 }
 
+#[derive(Deserialize)]
+struct ReleasesQuery {
+    include_prereleases: Option<bool>,
+}
+
+async fn list_bot_releases(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Query(query): Query<ReleasesQuery>,
+) -> Result<Json<Vec<ReleaseInfo>>, ApiError> {
+    let manifest = load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let repository = manifest.release_repository.as_deref().ok_or_else(|| {
+        ApiError::new(StatusCode::CONFLICT, "No release_repository configured for this bot")
+    })?;
+    let current = state.store.get_current(&bot_id).await.map_err(ApiError::from_store)?;
+    let current_version = current.map(|deployment| deployment.version)
+        .unwrap_or_else(|| manifest.version.clone());
+    state.releases.list_releases(
+        repository,
+        &bot_id,
+        &current_version,
+        query.include_prereleases.unwrap_or(false),
+    ).await.map(Json).map_err(ApiError::from_release)
+}
+
 async fn list_containers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ContainerSummary>>, ApiError> {
@@ -214,6 +245,14 @@ struct ApiError {
 impl ApiError {
     fn new(status: StatusCode, detail: impl Into<String>) -> Self {
         Self { status, detail: detail.into() }
+    }
+
+    fn from_release(error: ReleaseError) -> Self {
+        match error {
+            ReleaseError::InvalidRepository => Self::new(StatusCode::BAD_REQUEST, "Invalid release repository"),
+            ReleaseError::RepositoryNotFound => Self::new(StatusCode::BAD_GATEWAY, "GitHub release repository is unavailable"),
+            ReleaseError::Request(_) | ReleaseError::InvalidResponse => Self::new(StatusCode::BAD_GATEWAY, "Unable to retrieve GitHub Releases"),
+        }
     }
 
     fn from_store(error: StoreError) -> Self {
