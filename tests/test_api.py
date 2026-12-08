@@ -146,6 +146,8 @@ def test_install_bot_endpoint(tmp_path):
 class FakeConfigurationDeploymentService(FakeDeploymentService):
     def update(self, manifest, environment):
         assert environment == {"OWNER_ID": "new-owner", "DISCORD_TOKEN": "replacement-secret"}
+        assert manifest.version == "1.3.0"
+        assert manifest.image == "ghcr.io/vzsca/sample-bot:1.3.0"
         return self._result(manifest.bot_id, manifest.version)
 
 
@@ -161,10 +163,23 @@ def test_update_bot_configuration_recreates_deployment_without_returning_secrets
         ],
     }
     (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="container-13",
+        container_name="noscape-sample-bot-1.3.0",
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+        image_digest="sha256:abc123",
+        volume_names=[],
+    )
     app = create_app(
         lambda: FakeRuntime(),
         lambda: ManifestRegistry(tmp_path),
         lambda runtime: FakeConfigurationDeploymentService(runtime),
+        state_store_factory=lambda: store,
     )
 
     response = TestClient(app).post(
@@ -173,7 +188,7 @@ def test_update_bot_configuration_recreates_deployment_without_returning_secrets
     )
 
     assert response.status_code == 200
-    assert response.json()["version"] == "1.2.3"
+    assert response.json()["version"] == "1.3.0"
     assert "replacement-secret" not in response.text
 
 
