@@ -1,6 +1,7 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
-    store::{DeploymentHistoryEntry, DeploymentStore, StoreError},
+    deployment::{try_lock_bot, validate_environment, DeploymentError},
+    store::{DeploymentHistoryEntry, DeploymentStore, DeploymentWrite, StoreError},
     releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
     manifest::BotManifest,
 };
@@ -14,7 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path as FsPath, PathBuf},
     sync::Arc,
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/bots/{bot_id}/deployment", get(get_bot_deployment))
         .route("/api/v1/bots/{bot_id}/history", get(get_bot_history))
         .route("/api/v1/bots/{bot_id}/releases", get(list_bot_releases))
+        .route("/api/v1/bots/{bot_id}/install", post(install_bot))
         .route("/api/v1/containers", get(list_containers))
         .route("/api/v1/containers/{container_id}/start", post(start_container))
         .route("/api/v1/containers/{container_id}/stop", post(stop_container))
@@ -184,6 +186,53 @@ async fn list_bot_releases(
     ).await.map(Json).map_err(ApiError::from_release)
 }
 
+
+#[derive(Deserialize)]
+struct InstallRequest {
+    #[serde(default)]
+    environment: HashMap<String, String>,
+}
+
+async fn install_bot(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<InstallRequest>,
+) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let manifest = load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let environment = validate_environment(&manifest, &request.environment)
+        .map_err(ApiError::from_deployment)?;
+
+    if state.store.get_current(&bot_id).await.map_err(ApiError::from_store)?.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "Bot already has a recorded deployment"));
+    }
+
+    let installed = state.docker.install_bot(&manifest, &environment)
+        .await.map_err(ApiError::from_docker)?;
+    let write = DeploymentWrite {
+        bot_id: &installed.bot_id,
+        container_id: &installed.container_id,
+        container_name: &installed.container_name,
+        version: &installed.version,
+        image: &installed.image,
+        image_digest: &installed.image_digest,
+        volume_names: &installed.volume_names,
+        status: &installed.state,
+        action: "install",
+    };
+    if let Err(error) = state.store.record_deployment(write).await {
+        tracing::error!(error = %error, bot_id = %bot_id, "Installed container could not be recorded");
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Bot started, but deployment state could not be saved; manual recovery is required",
+        ));
+    }
+    Ok(Json(installed))
+}
+
 async fn list_containers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ContainerSummary>>, ApiError> {
@@ -247,6 +296,18 @@ impl ApiError {
         Self { status, detail: detail.into() }
     }
 
+    fn from_deployment(error: DeploymentError) -> Self {
+        match error {
+            DeploymentError::NotInstallable => Self::new(StatusCode::CONFLICT, "Bot is not installable"),
+            DeploymentError::UndeclaredEnvironment(_) | DeploymentError::InvalidEnvironment(_) =>
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "Bot configuration contains an invalid setting"),
+            DeploymentError::MissingRequiredEnvironment(_) =>
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "A required bot setting is missing"),
+            DeploymentError::OperationInProgress =>
+                Self::new(StatusCode::CONFLICT, "Another operation is already running for this bot"),
+        }
+    }
+
     fn from_release(error: ReleaseError) -> Self {
         match error {
             ReleaseError::InvalidRepository => Self::new(StatusCode::BAD_REQUEST, "Invalid release repository"),
@@ -267,6 +328,7 @@ impl ApiError {
                 StatusCode::FORBIDDEN,
                 "Container is not managed by Noscape",
             ),
+            DockerRuntimeError::AlreadyInstalled => Self::new(StatusCode::CONFLICT, "Bot is already installed"),
             DockerRuntimeError::UnsupportedAction => Self::new(
                 StatusCode::BAD_REQUEST,
                 "Unsupported container action",
@@ -275,6 +337,15 @@ impl ApiError {
                 StatusCode::BAD_GATEWAY,
                 "Docker operation failed",
             ),
+            DockerRuntimeError::InvalidImageMetadata
+            | DockerRuntimeError::UnverifiableImageDigest
+            | DockerRuntimeError::InvalidContainerMetadata
+            | DockerRuntimeError::MissingHealthcheck
+            | DockerRuntimeError::Unhealthy
+            | DockerRuntimeError::HealthcheckTimeout
+            | DockerRuntimeError::ContainerNotRunning
+            | DockerRuntimeError::InvalidHealthStatus =>
+                Self::new(StatusCode::BAD_GATEWAY, "Bot image failed deployment validation"),
         }
     }
 }
