@@ -1,7 +1,7 @@
 // Client-side router: every page is a separate HTML fragment, stylesheet and module.
 //   /dashboard      pages/dashboard.html   css/dashboard.css   js/pages/dashboard.js
 //   /catalogue      pages/catalogue.html   css/catalogue.css   js/pages/catalogue.js
-//   /containers     pages/containers.html  css/containers.css js/pages/containers.js
+//   /containers     pages/containers.html  css/containers.css  js/pages/containers.js
 //   /health         pages/health.html      css/health.css      js/pages/health.js   (/status redirects here)
 //   /settings       pages/settings.html    css/settings.css    js/pages/settings.js
 //   /login          pages/login.html       css/login.css       js/pages/login.js

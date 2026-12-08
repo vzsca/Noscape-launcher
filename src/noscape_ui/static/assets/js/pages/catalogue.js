@@ -16,7 +16,6 @@ function render() {
   }
   for (const bot of state.bots) {
     const installed = isInstalled(bot.bot_id);
-    const installable = bot.installable !== false;
     const card = el("article", "bot-card");
     const head = el("div", "bot-card-head");
     head.append(el("div", "bot-card-icon", bot.name.charAt(0).toUpperCase()));
@@ -26,18 +25,12 @@ function render() {
     const actions = el("div", "bot-card-actions");
     if (installed) {
       const open = el("a", "secondary-button", "Open"); open.href = "/bots/" + bot.bot_id; open.dataset.link = "bot"; actions.append(open);
-    } else if (!installable) {
-      const btn = el("button", "secondary-button", "Release pending"); btn.type = "button"; btn.disabled = true;
-      btn.title = bot.availability_note || "This bot release is not available yet.";
-      actions.append(btn);
     } else {
       const btn = el("button", "primary", "Install"); btn.type = "button"; btn.disabled = state.busy;
       btn.addEventListener("click", () => installBot(bot.bot_id));
       actions.append(btn);
     }
-    card.append(head, el("p", "bot-card-description", bot.description || "No description provided."), meta);
-    if (!installable && !installed && bot.availability_note) card.append(el("p", "bot-card-meta", bot.availability_note));
-    card.append(actions);
+    card.append(head, el("p", "bot-card-description", bot.description || "No description provided."), meta, actions);
     root.append(card);
   }
 }

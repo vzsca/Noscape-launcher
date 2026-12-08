@@ -17,12 +17,7 @@ export function mount(panel, { botId, bot }) {
     left.append(table([["Version", dep.version], ["Status", dep.status], ["Container", dep.container_name], ["Image", dep.image], ["Digest", shortDigest(dep.image_digest)], ["Deployed", shortDate(dep.deployed_at)], ["Volumes", tags(dep.volume_names)]]));
   } else {
     left.append(el("p", "muted", "This bot is not installed yet."));
-    if (bot.installable === false) {
-      left.append(el("p", "muted", bot.availability_note || "This bot release is not available yet."));
-      const pending = el("button", "secondary-button", "Release pending"); pending.type = "button"; pending.disabled = true; left.append(pending);
-    } else {
-      const b = el("button", "primary", "Install " + bot.name); b.type = "button"; b.addEventListener("click", () => installBot(botId)); left.append(b);
-    }
+    const b = el("button", "primary", "Install " + bot.name); b.type = "button"; b.addEventListener("click", () => installBot(botId)); left.append(b);
   }
   const right = el("section", "panel-card"); right.append(el("h2", "panel-title", "Manifest"));
   right.append(table([
