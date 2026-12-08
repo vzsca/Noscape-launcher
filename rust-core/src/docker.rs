@@ -49,6 +49,8 @@ pub struct InstalledBot {
     pub image_digest: String,
     pub volume_names: Vec<String>,
     pub state: String,
+    #[serde(skip)]
+    pub install_operation_id: String,
 }
 
 #[derive(Debug, ThisError)]
@@ -297,6 +299,7 @@ impl DockerRuntime {
             image_digest: digest,
             volume_names,
             state: "running".to_owned(),
+            install_operation_id,
         })
     }
 
@@ -304,7 +307,7 @@ impl DockerRuntime {
 
     /// Remove only volumes carrying this install attempt's unique label and not
     /// referenced by any container. Non-force removal is the final race guard.
-    async fn cleanup_failed_install_volumes(
+    pub async fn cleanup_failed_install_volumes(
         &self,
         volume_names: &[String],
         bot_id: &str,
@@ -568,6 +571,7 @@ impl DockerRuntime {
             image_digest: digest,
             volume_names,
             state: "running".to_owned(),
+            install_operation_id: String::new(),
         })
     }
 
