@@ -29,6 +29,8 @@ The Rust branch currently serves these compatible routes:
 - `GET /api/v1/bots/{bot_id}/history?limit=20`
 - `GET /api/v1/bots/{bot_id}/releases?include_prereleases=false`
 - `POST /api/v1/bots/{bot_id}/install`
+- `POST /api/v1/bots/{bot_id}/update`
+- `POST /api/v1/bots/{bot_id}/rollback`
 - `GET /api/v1/containers`
 - `POST /api/v1/containers/{container_id}/start`
 - `POST /api/v1/containers/{container_id}/stop`
@@ -37,9 +39,13 @@ The Rust branch currently serves these compatible routes:
 
 The manifest reader validates the existing JSON contract, ignores symlinks/non-JSON files, rejects duplicate IDs, and returns deterministic bot ordering. Docker listing is filtered by the Noscape ownership label; individual actions and log reads re-inspect ownership before operating on a container. The log tail is bounded.
 
-The initial Rust installation flow validates environment input, pulls the manifest-approved image, verifies its repository digest, creates the container using the immutable image ID, creates and verifies bot-owned named volumes, applies container hardening, and waits for a required Docker HEALTHCHECK before persisting deployment state. Mutating operations use per-bot non-blocking locks. Failed candidate containers are cleaned up where possible.
+The Rust installation flow validates environment input, pulls the manifest-approved image, verifies its repository digest, creates the container using the immutable image ID, creates and verifies bot-owned named volumes, applies container hardening, and waits for a required Docker HEALTHCHECK before persisting deployment state.
 
-Configuration updates, version updates and rollback orchestration remain pending. The Python Core remains the production path for the UI. No proxy switch or production cutover has happened.
+The first update and rollback flows are now implemented. Updates preserve declared environment values unless overridden, reject unknown settings, verify the existing deployment labels and exact named-volume mount contract, create a digest-pinned candidate, stop the old container only after candidate creation, and keep the previous container stopped for rollback after the candidate passes its health gate. If startup fails, the candidate is force-removed and the previous container is restarted. If SQLite persistence fails after a successful update, the Core attempts to remove the candidate and restart the previous deployment.
+
+Rollback verifies both containers against their persisted bot/version/digest labels, refuses an unexpectedly running previous container, stops the current deployment, starts the previous one, and records the rollback atomically. If activation or persistence fails, it attempts to restore the prior current deployment. Failed cleanup or recovery is logged and surfaced rather than silently treated as success. Mutating operations use per-bot non-blocking locks.
+
+The Docker integration workflows exercise the existing bot lifecycle; dedicated update/rollback failure-injection tests and live Docker verification of the new Rust endpoints remain required. The Python Core remains the production path for the UI. No proxy switch or production cutover has happened.
 
 ## Compatibility and security requirements
 
@@ -61,7 +67,7 @@ Preserve the existing deployment safety rules:
 
 1. **Foundation and container parity (implemented; CI green):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
 2. **Persistence and release reads (implemented; CI green):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
-3. **Deployment engine (partially implemented):** initial installation is ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization and candidate cleanup. Next, port configuration changes, version updates and rollback, preserving volume layout and restoring the previous running container on failure.
+3. **Deployment engine (implemented; deeper failure-injection coverage pending):** installation, configuration/version update and rollback are ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization, stopped previous-container retention and recovery attempts.
 4. **Contract parity:** run the same JSON API contract tests against Python and Rust, including error statuses and response payloads.
 5. **Docker integration:** run end-to-end install/update/rollback tests against a disposable Docker environment and verify recovery behavior.
 6. **UI cutover:** change the Python proxy target only after complete endpoint parity and integration tests pass.
