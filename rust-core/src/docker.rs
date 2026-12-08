@@ -334,7 +334,7 @@ impl DockerRuntime {
                 continue;
             }
 
-            let containers = self.client.list_containers(Some(ListContainersOptions {
+            let containers = self.client.list_containers(Some(ListContainersOptions::<String> {
                 all: true,
                 ..Default::default()
             })).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
@@ -732,7 +732,7 @@ impl DockerRuntime {
         filters.insert("label".to_owned(), vec![format!("{MANAGED_LABEL}=true")]);
         let containers = self
             .client
-            .list_containers(Some(ListContainersOptions {
+            .list_containers(Some(ListContainersOptions::<String> {
                 all: true,
                 filters,
                 ..Default::default()
