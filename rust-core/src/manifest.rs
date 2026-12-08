@@ -1,5 +1,4 @@
 use regex::Regex;
-use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -92,7 +91,11 @@ impl BotManifest {
 
         if self.manifest_version != 1 { return Err(ManifestError::ManifestVersion); }
         if !bot_id.is_match(&self.bot_id) { return Err(ManifestError::BotId); }
-        if Version::parse(&self.version).is_err() || Version::parse(&self.min_core_version).is_err() {
+        static VERSION: OnceLock<Regex> = OnceLock::new();
+        let version = VERSION.get_or_init(|| {
+            Regex::new(r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$").expect("constant regex")
+        });
+        if !version.is_match(&self.version) || !version.is_match(&self.min_core_version) {
             return Err(ManifestError::SemanticVersion);
         }
         if self.image != format!("ghcr.io/vzsca/{}:{}", self.bot_id, self.version) {
