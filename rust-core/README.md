@@ -46,7 +46,7 @@ The service listens on 127.0.0.1:8765 by default. Configuration:
 - `NOSCAPE_PORT` — defaults to `8765`
 - `NOSCAPE_STATE_DB` — defaults to `./data/noscape.db`
 - `NOSCAPE_MANIFEST_DIR` — defaults to `./manifests`, relative to the process working directory
-- `NOSCAPE_GITHUB_API_BASE` — optional Releases API base URL override for local testing; remote URLs must use HTTPS and HTTP is accepted only for loopback hosts
+- `NOSCAPE_GITHUB_API_BASE` — optional Releases API base URL override for local testing; production requests are restricted to `https://api.github.com`, while HTTP is accepted only for loopback test servers (`localhost`, `127.0.0.1` or `::1`)
 
 ## Migration rule
 
