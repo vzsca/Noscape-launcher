@@ -200,13 +200,12 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
                 for mount in first.attrs.get("Mounts", [])
             )
 
-            marker = (
-                "from pathlib import Path; "
-                "p=Path('/data/noscape-e2e.txt'); "
-                "p.write_text('persistent-data') if not p.exists() else None; "
-                "assert p.read_text().startswith('persistent-data')"
+            marker_path = "from pathlib import Path; p=Path('/data/noscape-e2e.txt')"
+            _exec(first, marker_path + "; p.write_text('persistent-data')")
+            assert_marker = (
+                marker_path
+                + "; assert p.read_text() == 'persistent-data', repr(p.read_text())"
             )
-            _exec(first, marker)
 
             listed = http.get("/api/v1/containers")
             assert listed.status_code == 200
@@ -224,7 +223,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
             assert started.status_code == 200, started.text
             assert started.json()["state"] == "running"
             first.reload()
-            _exec(first, marker)
+            _exec(first, assert_marker)
 
             logs = http.get(f"/api/v1/containers/{first.id}/logs?tail=100")
             assert logs.status_code == 200, logs.text
@@ -247,7 +246,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
 
             second = client.containers.get(updated_data["container_id"])
             second.reload()
-            _exec(second, marker)
+            _exec(second, assert_marker)
 
             rolled_back = http.post(f"/api/v1/bots/{bot_id}/rollback")
             assert rolled_back.status_code == 200, rolled_back.text
@@ -262,7 +261,7 @@ def test_core_installs_updates_rolls_back_and_preserves_real_docker_volume(tmp_p
             restored = client.containers.get(first.id)
             restored.reload()
             assert restored.status == "running"
-            _exec(restored, marker)
+            _exec(restored, assert_marker)
 
             history = http.get(f"/api/v1/bots/{bot_id}/history")
             assert history.status_code == 200
