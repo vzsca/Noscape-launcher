@@ -216,9 +216,13 @@ mod tests {
 
         value = sample();
         value.availability_note = Some("x".repeat(241));
-        assert_eq!(value.validate(), Err(ManifestError::UnexpectedAvailabilityNote));
+        assert_eq!(value.validate(), Err(ManifestError::AvailabilityNote));
         value.installable = false;
         assert_eq!(value.validate(), Err(ManifestError::AvailabilityNote));
+
+        value = sample();
+        value.availability_note = Some("Temporarily unavailable".into());
+        assert_eq!(value.validate(), Err(ManifestError::UnexpectedAvailabilityNote));
 
         value = sample();
         value.volumes.push(BotVolume {
