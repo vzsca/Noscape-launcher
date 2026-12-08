@@ -215,6 +215,8 @@ mod tests {
         assert!(request.starts_with(
             "GET /repos/vzsca/sample-bot/releases?per_page=100 HTTP/1.1"
         ));
+        assert!(request.to_ascii_lowercase().contains("accept: application/vnd.github+json"));
+        assert!(request.to_ascii_lowercase().contains("x-github-api-version: 2022-11-28"));
     }
 
     #[tokio::test]
@@ -227,6 +229,41 @@ mod tests {
             .await
             .expect_err("missing repository");
         assert!(matches!(error, ReleaseError::RepositoryNotFound));
+        server.join().expect("mock server thread");
+    }
+
+    #[tokio::test]
+    async fn release_client_can_include_prereleases_from_real_http_response() {
+        let body = r#"[
+            {"tag_name":"v1.2.0","draft":false,"prerelease":false},
+            {"tag_name":"v1.3.0-beta.1","draft":false,"prerelease":true},
+            {"tag_name":"v1.3.0-beta.10","draft":false,"prerelease":true}
+        ]"#;
+        let (api_base, server) = mock_github_api("200 OK", body);
+        let client = client_for(api_base);
+
+        let releases = client
+            .list_releases("vzsca/sample-bot", "sample-bot", "", true)
+            .await
+            .expect("releases including prereleases");
+        assert_eq!(
+            releases.iter().map(|release| release.version.as_str()).collect::<Vec<_>>(),
+            ["1.3.0-beta.10", "1.3.0-beta.1", "1.2.0"]
+        );
+        assert!(releases[0].prerelease);
+        server.join().expect("mock server thread");
+    }
+
+    #[tokio::test]
+    async fn release_client_rejects_invalid_json_from_real_http_response() {
+        let (api_base, server) = mock_github_api("200 OK", "not-json");
+        let client = client_for(api_base);
+
+        let error = client
+            .list_releases("vzsca/sample-bot", "sample-bot", "", false)
+            .await
+            .expect_err("invalid JSON response");
+        assert!(matches!(error, ReleaseError::InvalidResponse));
         server.join().expect("mock server thread");
     }
 }
