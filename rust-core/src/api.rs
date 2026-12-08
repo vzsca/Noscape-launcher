@@ -617,7 +617,11 @@ impl ApiError {
                 StatusCode::BAD_REQUEST,
                 "Unsupported container action",
             ),
-            DockerRuntimeError::Connection(_) => Self::new(
+            DockerRuntimeError::Unavailable(_) => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Docker Engine is unavailable",
+            ),
+            DockerRuntimeError::Operation(_) => Self::new(
                 StatusCode::BAD_GATEWAY,
                 "Docker operation failed",
             ),
