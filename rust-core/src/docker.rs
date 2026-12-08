@@ -42,8 +42,10 @@ pub struct InstalledBot {
 
 #[derive(Debug, ThisError)]
 pub enum DockerRuntimeError {
-    #[error("Unable to connect to Docker Engine: {0}")]
-    Connection(#[from] Error),
+    #[error("Docker Engine is unavailable: {0}")]
+    Unavailable(Error),
+    #[error("Docker operation failed: {0}")]
+    Operation(#[from] Error),
     #[error("Container was not found")]
     NotFound,
     #[error("Container is not managed by Noscape")]
@@ -108,9 +110,9 @@ pub struct DockerRuntime {
 
 impl DockerRuntime {
     pub fn connect() -> Result<Self, DockerRuntimeError> {
-        Ok(Self {
-            client: Docker::connect_with_local_defaults()?,
-        })
+        let client = Docker::connect_with_local_defaults()
+            .map_err(DockerRuntimeError::Unavailable)?;
+        Ok(Self { client })
     }
 
 
@@ -573,7 +575,8 @@ impl DockerRuntime {
                 filters,
                 ..Default::default()
             }))
-            .await?;
+            .await
+            .map_err(DockerRuntimeError::Unavailable)?;
 
         Ok(containers.into_iter().map(serialize_container).collect())
     }
@@ -588,7 +591,7 @@ impl DockerRuntime {
             Err(Error::DockerResponseServerError { status_code: 404, .. }) => {
                 return Err(DockerRuntimeError::NotFound);
             }
-            Err(error) => return Err(DockerRuntimeError::Connection(error)),
+            Err(error) => return Err(DockerRuntimeError::Unavailable(error)),
         };
 
         let labels = inspected
