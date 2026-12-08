@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
@@ -190,16 +190,69 @@ async fn list_bot_releases(
 
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InstallRequest {
     #[serde(default)]
     environment: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRequest {
+    version: String,
+    #[serde(default)]
+    environment: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct BotInstallResponse {
+    bot_id: String,
+    container_id: String,
+    name: String,
+    version: String,
+    image_digest: String,
+    state: String,
+}
+
+impl From<crate::docker::InstalledBot> for BotInstallResponse {
+    fn from(bot: crate::docker::InstalledBot) -> Self {
+        Self {
+            bot_id: bot.bot_id,
+            container_id: bot.container_id,
+            name: bot.container_name,
+            version: bot.version,
+            image_digest: bot.image_digest,
+            state: bot.state,
+        }
+    }
+}
+
+fn manifest_for_release(
+    manifest: &BotManifest,
+    version: &str,
+    releases: &[ReleaseInfo],
+) -> Result<BotManifest, ApiError> {
+    if !releases.iter().any(|release| release.version == version && !release.prerelease) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("Published stable release not found: {version}"),
+        ));
+    }
+
+    let mut target = manifest.clone();
+    target.version = version.to_owned();
+    target.image = format!("ghcr.io/vzsca/{}:{version}", manifest.bot_id);
+    target.validate().map_err(|_| {
+        ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Published release version is invalid")
+    })?;
+    Ok(target)
 }
 
 async fn install_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
     Json(request): Json<InstallRequest>,
-) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
@@ -235,15 +288,15 @@ async fn install_bot(
             "Deployment state could not be saved; the candidate container was cleaned up when possible",
         ));
     }
-    Ok(Json(installed))
+    Ok((StatusCode::CREATED, Json(installed.into())))
 }
 
 
 async fn update_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
-    Json(request): Json<InstallRequest>,
-) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+    Json(request): Json<UpdateRequest>,
+) -> Result<Json<BotInstallResponse>, ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
@@ -253,20 +306,31 @@ async fn update_bot(
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
 
-    let existing_environment = state.docker.deployment_environment(
-        &current.container_id, &bot_id, &current.version, &current.image_digest,
-    ).await.map_err(ApiError::from_docker)?;
-    let environment = merge_update_environment(&manifest, &existing_environment, &request.environment)
-        .map_err(ApiError::from_deployment)?;
-    if current.version == manifest.version && request.environment.is_empty() {
+    let repository = manifest.release_repository.as_deref().ok_or_else(|| {
+        ApiError::new(StatusCode::CONFLICT, "No release_repository configured for this bot")
+    })?;
+    let releases = state.releases.list_releases(
+        repository,
+        &bot_id,
+        &current.version,
+        false,
+    ).await.map_err(ApiError::from_release)?;
+    let target_manifest = manifest_for_release(&manifest, &request.version, &releases)?;
+    if current.version == target_manifest.version && request.environment.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "The requested bot version is already installed; provide configuration changes to recreate it",
         ));
     }
 
+    let existing_environment = state.docker.deployment_environment(
+        &current.container_id, &bot_id, &current.version, &current.image_digest,
+    ).await.map_err(ApiError::from_docker)?;
+    let environment = merge_update_environment(&target_manifest, &existing_environment, &request.environment)
+        .map_err(ApiError::from_deployment)?;
+
     let updated = state.docker.update_bot(
-        &manifest, &current.container_id, &current.version, &current.image_digest, &environment,
+        &target_manifest, &current.container_id, &current.version, &current.image_digest, &environment,
     ).await.map_err(ApiError::from_docker)?;
     let write = DeploymentWrite {
         bot_id: &updated.bot_id,
@@ -291,13 +355,13 @@ async fn update_bot(
             "Deployment state could not be saved; recovery was attempted",
         ));
     }
-    Ok(Json(updated))
+    Ok(Json(updated.into()))
 }
 
 async fn rollback_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
-) -> Result<Json<crate::docker::InstalledBot>, ApiError> {
+) -> Result<Json<BotInstallResponse>, ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
     load_manifests(&state.manifest_dir)?
         .into_iter()
@@ -351,7 +415,7 @@ async fn rollback_bot(
             "Rollback state could not be saved; recovery was attempted",
         ));
     }
-    Ok(Json(result))
+    Ok(Json(result.into()))
 }
 
 async fn list_containers(
