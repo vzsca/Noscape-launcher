@@ -730,15 +730,19 @@ mod volume_ownership_tests {
         let unmanaged = serde_json::json!({"Labels": {
             "io.noscape.bot-id": "bot-a"
         }});
+        let missing_labels = serde_json::json!({});
+        let null_labels = serde_json::json!({"Labels": null});
+        let malformed_labels = serde_json::json!({"Labels": {
+            "io.noscape.managed": true,
+            "io.noscape.bot-id": "bot-a"
+        }});
         assert!(validate_volume_owner(&owned, "bot-a").is_ok());
-        assert!(matches!(
-            validate_volume_owner(&foreign, "bot-a"),
-            Err(DockerRuntimeError::VolumeOwnership)
-        ));
-        assert!(matches!(
-            validate_volume_owner(&unmanaged, "bot-a"),
-            Err(DockerRuntimeError::VolumeOwnership)
-        ));
+        for invalid in [&foreign, &unmanaged, &missing_labels, &null_labels, &malformed_labels] {
+            assert!(matches!(
+                validate_volume_owner(invalid, "bot-a"),
+                Err(DockerRuntimeError::VolumeOwnership)
+            ));
+        }
     }
 }
 
