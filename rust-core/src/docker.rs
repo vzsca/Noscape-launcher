@@ -124,6 +124,7 @@ impl DockerRuntime {
             state: inspected
                 .state
                 .and_then(|state| state.status)
+                .map(|status| status.to_string())
                 .unwrap_or_else(|| "unknown".to_owned()),
             action: action.to_owned(),
         })
@@ -169,7 +170,7 @@ fn serialize_container(container: DockerContainerSummary) -> ContainerSummary {
     });
     let state = container.state.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_owned());
     ContainerSummary {
-        id: container.id.unwrap_or_default(),
+        id: container.id.unwrap_or_default().chars().take(12).collect(),
         name,
         image: container.image.unwrap_or_else(|| "unknown".to_owned()),
         status: container.status.unwrap_or_else(|| state.clone()),
