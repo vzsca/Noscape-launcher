@@ -205,6 +205,31 @@ mod tests {
         assert_eq!(value.validate(), Err(ManifestError::ImageReference));
     }
     #[test]
+    fn enforces_python_manifest_field_length_limits() {
+        let mut value = sample();
+        value.name = "x".repeat(81);
+        assert_eq!(value.validate(), Err(ManifestError::Name));
+
+        value = sample();
+        value.description = Some("x".repeat(501));
+        assert_eq!(value.validate(), Err(ManifestError::Description));
+
+        value = sample();
+        value.availability_note = Some("x".repeat(241));
+        assert_eq!(value.validate(), Err(ManifestError::UnexpectedAvailabilityNote));
+        value.installable = false;
+        assert_eq!(value.validate(), Err(ManifestError::AvailabilityNote));
+
+        value = sample();
+        value.volumes.push(BotVolume {
+            name: "data".into(),
+            target: format!("/{}", "x".repeat(200)),
+            read_only: false,
+        });
+        assert_eq!(value.validate(), Err(ManifestError::UnsafeVolumeTarget));
+    }
+
+    #[test]
     fn rejects_unsafe_volume_targets() {
         assert!(!safe_volume_target("/var/run/docker.sock"));
         assert!(!safe_volume_target("/data/../etc"));
