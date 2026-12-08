@@ -230,6 +230,14 @@ def main() -> None:
             # Health version strings are independently compiled package versions,
             # so compare stable fields and assert both version fields exist.
             payload_cases = {"catalogue", "get bot", "history", "container listing"}
+            error_payload_cases = {
+                "unknown bot",
+                "missing deployment",
+                "missing container start",
+                "missing container stop",
+                "missing container restart",
+                "missing container logs",
+            }
             mismatches = []
             for name, method, path, payload, expected in cases:
                 py_status, py_body = request(python_base, path, method, payload)
@@ -255,7 +263,7 @@ def main() -> None:
                             "python_body": py_body,
                             "rust_body": rs_body,
                         })
-                elif name in payload_cases and py_body != rs_body:
+                elif (name in payload_cases or name in error_payload_cases) and py_body != rs_body:
                     mismatches.append({
                         "case": name,
                         "python_body": py_body,
