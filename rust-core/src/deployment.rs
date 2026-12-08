@@ -79,6 +79,38 @@ pub fn validate_environment(
     Ok(result)
 }
 
+/// Merge an existing container environment with explicitly supplied updates.
+///
+/// Only variables declared by the new manifest are retained. This mirrors the
+/// Python Core update behavior: omitted settings keep their current value,
+/// while newly declared settings receive manifest defaults and required
+/// settings still have to be present.
+pub fn merge_update_environment(
+    manifest: &BotManifest,
+    existing: &[String],
+    supplied: &HashMap<String, String>,
+) -> Result<HashMap<String, String>, DeploymentError> {
+    let declared: std::collections::HashSet<&str> =
+        manifest.environment.iter().map(|setting| setting.name.as_str()).collect();
+
+    let mut merged = HashMap::new();
+    for entry in existing {
+        if let Some((name, value)) = entry.split_once('=') {
+            if declared.contains(name) {
+                merged.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    for name in supplied.keys() {
+        if !declared.contains(name.as_str()) {
+            return Err(DeploymentError::UndeclaredEnvironment(name.clone()));
+        }
+    }
+    merged.extend(supplied.iter().map(|(name, value)| (name.clone(), value.clone())));
+    validate_environment(manifest, &merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +141,39 @@ mod tests {
             installable: true,
             availability_note: None,
         }
+    }
+
+    #[test]
+    fn update_environment_preserves_existing_declared_values_and_applies_defaults() {
+        let existing = vec![
+            "BOT_TOKEN=existing-secret".to_owned(),
+            "LOG_LEVEL=debug".to_owned(),
+            "UNDECLARED=discard-me".to_owned(),
+            "MALFORMED".to_owned(),
+        ];
+        let supplied = HashMap::from([("LOG_LEVEL".into(), "warn".into())]);
+        let result = merge_update_environment(&manifest(), &existing, &supplied).unwrap();
+        assert_eq!(result.get("BOT_TOKEN").map(String::as_str), Some("existing-secret"));
+        assert_eq!(result.get("LOG_LEVEL").map(String::as_str), Some("warn"));
+        assert!(!result.contains_key("UNDECLARED"));
+    }
+
+    #[test]
+    fn update_environment_rejects_new_required_settings_without_a_value() {
+        let existing = vec!["LOG_LEVEL=debug".to_owned()];
+        assert_eq!(
+            merge_update_environment(&manifest(), &existing, &HashMap::new()).unwrap_err(),
+            DeploymentError::MissingRequiredEnvironment("BOT_TOKEN".into())
+        );
+    }
+
+    #[test]
+    fn update_environment_rejects_undeclared_overrides() {
+        let supplied = HashMap::from([("EXTRA".into(), "value".into())]);
+        assert!(matches!(
+            merge_update_environment(&manifest(), &[], &supplied),
+            Err(DeploymentError::UndeclaredEnvironment(name)) if name == "EXTRA"
+        ));
     }
 
     #[test]
