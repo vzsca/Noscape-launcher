@@ -13,6 +13,8 @@ pub enum ReleaseError {
     RepositoryNotFound,
     #[error("GitHub Releases request failed")]
     Request(#[from] reqwest::Error),
+    #[error("GitHub API base URL must use HTTPS or loopback HTTP")]
+    InvalidApiBase,
     #[error("GitHub returned an invalid Releases response")]
     InvalidResponse,
 }
@@ -46,6 +48,7 @@ pub struct ReleaseInfo {
 #[derive(Clone)]
 pub struct GitHubReleaseClient {
     client: Client,
+    api_base: String,
 }
 
 impl GitHubReleaseClient {
@@ -64,7 +67,18 @@ impl GitHubReleaseClient {
             .user_agent("Noscape-Launcher")
             .default_headers(headers)
             .build()?;
-        Ok(Self { client })
+        let api_base = std::env::var("NOSCAPE_GITHUB_API_BASE")
+            .unwrap_or_else(|_| "https://api.github.com".to_owned());
+        let parsed = reqwest::Url::parse(&api_base).map_err(|_| ReleaseError::InvalidApiBase)?;
+        let loopback_http = parsed.scheme() == "http"
+            && parsed.host_str().is_some_and(|host| {
+                host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+            });
+        if parsed.scheme() != "https" && !loopback_http {
+            return Err(ReleaseError::InvalidApiBase);
+        }
+        let api_base = api_base.trim_end_matches('/').to_owned();
+        Ok(Self { client, api_base })
     }
 
     pub async fn list_releases(
@@ -82,7 +96,7 @@ impl GitHubReleaseClient {
             return Err(ReleaseError::InvalidRepository);
         }
 
-        let url = format!("https://api.github.com/repos/{repository}/releases?per_page=100");
+        let url = format!("{}/repos/{repository}/releases?per_page=100", self.api_base);
         let response = self.client.get(url).send().await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Err(ReleaseError::RepositoryNotFound);
