@@ -60,9 +60,10 @@ try {
   await page.goto(origin + "/dashboard");
   await page.locator("#new-bot").click();
   await page.waitForURL("**/catalogue");
-  if (!(await page.locator("#page h1").innerText()).toLowerCase().includes("add a bot")) {
-    throw new Error("Client-side navigation did not render the catalogue");
-  }
+  await page.waitForFunction(() =>
+    document.querySelector("#page h1")?.textContent?.trim().toLowerCase() === "add a bot"
+  );
+
 
   if (pageErrors.length) throw new Error(`Uncaught browser errors:\n${pageErrors.join("\n")}`);
   console.log(`Browser smoke test passed: ${routes.length} direct routes and client-side navigation.`);
