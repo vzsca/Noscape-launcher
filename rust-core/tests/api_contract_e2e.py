@@ -1,0 +1,188 @@
+"""Compare shared HTTP contract cases between the Python and Rust Core APIs."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+BOT_ID = "noscape-contract-e2e"
+RUST_BINARY = os.environ["NOSCAPE_RUST_CORE_BINARY"]
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def request(base: str, path: str, method: str = "GET", payload=None):
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(
+        base + path,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as response:
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as error:
+        raw = error.read()
+        try:
+            body = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            body = raw.decode(errors="replace")
+        return error.code, body
+
+
+def wait_for_api(base: str, process: subprocess.Popen, name: str) -> None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"{name} exited early with code {process.returncode}")
+        try:
+            status, body = request(base, "/api/v1/health")
+            if status == 200 and body.get("docker") == "available":
+                return
+        except (OSError, TimeoutError, urllib.error.URLError):
+            pass
+        time.sleep(0.25)
+    raise TimeoutError(f"{name} did not become healthy with Docker available")
+
+
+def stop_process(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def main() -> None:
+    python_port = free_port()
+    rust_port = free_port()
+
+    with tempfile.TemporaryDirectory(prefix="noscape-api-contract-") as temp:
+        root = Path(temp)
+        manifests = root / "manifests"
+        manifests.mkdir()
+        manifest = {
+            "manifest_version": 1,
+            "bot_id": BOT_ID,
+            "name": "Noscape API Contract E2E",
+            "description": "Shared Python/Rust API contract fixture.",
+            "version": "0.1.1",
+            "image": f"ghcr.io/vzsca/{BOT_ID}:0.1.1",
+            "release_repository": f"vzsca/{BOT_ID}",
+            "min_core_version": "0.1.0",
+            "environment": [],
+            "volumes": [],
+            "healthcheck": None,
+            "installable": False,
+            "availability_note": "Contract fixture is not installable.",
+        }
+        (manifests / f"{BOT_ID}.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        base_env = os.environ.copy()
+        base_env.update({
+            "NOSCAPE_HOST": "127.0.0.1",
+            "NOSCAPE_MANIFEST_DIR": str(manifests),
+            "NOSCAPE_LOG_LEVEL": "warning",
+        })
+        python_env = base_env | {
+            "NOSCAPE_PORT": str(python_port),
+            "NOSCAPE_STATE_DB": str(root / "python.db"),
+        }
+        rust_env = base_env | {
+            "NOSCAPE_PORT": str(rust_port),
+            "NOSCAPE_STATE_DB": str(root / "rust.db"),
+        }
+
+        python_core = subprocess.Popen(
+            [sys.executable, "-m", "noscape_core.main"],
+            env=python_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        rust_core = subprocess.Popen(
+            [RUST_BINARY],
+            env=rust_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            python_base = f"http://127.0.0.1:{python_port}"
+            rust_base = f"http://127.0.0.1:{rust_port}"
+            wait_for_api(python_base, python_core, "Python Core")
+            wait_for_api(rust_base, rust_core, "Rust Core")
+
+            cases = [
+                ("health", "GET", "/api/v1/health", None, 200),
+                ("catalogue", "GET", "/api/v1/bots", None, 200),
+                ("get bot", "GET", f"/api/v1/bots/{BOT_ID}", None, 200),
+                ("unknown bot", "GET", "/api/v1/bots/unknown-bot", None, 404),
+                ("missing deployment", "GET", f"/api/v1/bots/{BOT_ID}/deployment", None, 404),
+                ("history", "GET", f"/api/v1/bots/{BOT_ID}/history", None, 200),
+                ("history lower bound", "GET", f"/api/v1/bots/{BOT_ID}/history?limit=0", None, 422),
+                ("history invalid integer", "GET", f"/api/v1/bots/{BOT_ID}/history?limit=invalid", None, 422),
+                ("empty configuration", "POST", f"/api/v1/bots/{BOT_ID}/configuration", {"environment": {}}, 422),
+                ("unknown install field", "POST", f"/api/v1/bots/{BOT_ID}/install", {"environment": {}, "unexpected": True}, 422),
+                ("not-installable bot", "POST", f"/api/v1/bots/{BOT_ID}/install", {"environment": {}}, 409),
+                ("malformed update version", "POST", f"/api/v1/bots/{BOT_ID}/update", {"version": "v2"}, 422),
+                ("missing rollback deployment", "POST", f"/api/v1/bots/{BOT_ID}/rollback", None, 404),
+                ("container listing", "GET", "/api/v1/containers", None, 200),
+                ("missing container start", "POST", "/api/v1/containers/does-not-exist/start", {}, 404),
+                ("missing container stop", "POST", "/api/v1/containers/does-not-exist/stop", {}, 404),
+                ("missing container logs", "GET", "/api/v1/containers/does-not-exist/logs", None, 404),
+                ("logs lower bound", "GET", "/api/v1/containers/does-not-exist/logs?tail=0", None, 422),
+                ("logs invalid integer", "GET", "/api/v1/containers/does-not-exist/logs?tail=invalid", None, 422),
+            ]
+
+            mismatches = []
+            for name, method, path, payload, expected in cases:
+                py_status, py_body = request(python_base, path, method, payload)
+                rs_status, rs_body = request(rust_base, path, method, payload)
+                if py_status != expected or rs_status != expected:
+                    mismatches.append({
+                        "case": name,
+                        "expected": expected,
+                        "python": py_status,
+                        "rust": rs_status,
+                        "python_body": py_body,
+                        "rust_body": rs_body,
+                    })
+
+            if mismatches:
+                raise AssertionError(json.dumps(mismatches, indent=2))
+
+            print(
+                f"Python/Rust API contract E2E passed: {len(cases)} shared routes and "
+                "validation/error-status cases."
+            )
+        finally:
+            stop_process(python_core)
+            stop_process(rust_core)
+            for process in (python_core, rust_core):
+                if process.stdout:
+                    output = process.stdout.read()
+                    if process.returncode not in (0, -15):
+                        print(output)
+
+
+if __name__ == "__main__":
+    main()
