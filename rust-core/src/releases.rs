@@ -19,6 +19,19 @@ pub enum ReleaseError {
     InvalidResponse,
 }
 
+fn parse_release_version(tag: &str) -> Option<Version> {
+    static TAG_PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = TAG_PATTERN.get_or_init(|| {
+        Regex::new(r"^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z.-]+))?$")
+            .expect("constant release tag regex")
+    });
+    if !pattern.is_match(tag) {
+        return None;
+    }
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    Version::parse(version).ok()
+}
+
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
     #[serde(default)]
@@ -111,8 +124,8 @@ impl GitHubReleaseClient {
                 continue;
             }
             let Some(tag) = item.tag_name else { continue };
+            let Some(parsed_version) = parse_release_version(&tag) else { continue };
             let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
-            let Ok(parsed_version) = Version::parse(&version) else { continue };
             releases.push((parsed_version, ReleaseInfo {
                 tag: tag.clone(),
                 version: version.clone(),
@@ -127,5 +140,20 @@ impl GitHubReleaseClient {
         }
         releases.sort_by(|left, right| right.0.cmp(&left.0));
         Ok(releases.into_iter().map(|(_, release)| release).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_release_version;
+
+    #[test]
+    fn release_tags_match_python_semver_format() {
+        for valid in ["1.2.3", "v1.2.3", "1.2.3-rc.1", "v0.0.1-alpha"] {
+            assert!(parse_release_version(valid).is_some(), "{valid}");
+        }
+        for invalid in ["v01.2.3", "1.02.3", "1.2.03", "1.2.3+build.7", "v1", "latest"] {
+            assert!(parse_release_version(invalid).is_none(), "{invalid}");
+        }
     }
 }
