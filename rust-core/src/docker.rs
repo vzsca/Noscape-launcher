@@ -63,6 +63,10 @@ pub enum DockerRuntimeError {
     ContainerNotRunning,
     #[error("Bot returned an unsupported health status")]
     InvalidHealthStatus,
+    #[error("Previous deployment is unexpectedly running")]
+    PreviousDeploymentRunning,
+    #[error("Automatic recovery failed; manual intervention is required")]
+    RecoveryFailed,
 }
 
 #[derive(Debug, Serialize)]
@@ -242,6 +246,260 @@ impl DockerRuntime {
         })
     }
 
+
+
+    /// Read the environment of an owned deployment without exposing it through the API.
+    pub async fn deployment_environment(
+        &self,
+        container_id: &str,
+        bot_id: &str,
+        expected_version: &str,
+        expected_digest: &str,
+    ) -> Result<Vec<String>, DockerRuntimeError> {
+        let inspected = self.inspect_managed(container_id).await?;
+        let labels = inspected.config.as_ref().and_then(|config| config.labels.as_ref());
+        if !labels.is_some_and(|values| {
+            values.get(BOT_ID_LABEL).is_some_and(|value| value == bot_id)
+                && values.get(BOT_VERSION_LABEL).is_some_and(|value| value == expected_version)
+                && values.get(IMAGE_DIGEST_LABEL).is_some_and(|value| value == expected_digest)
+        }) {
+            return Err(DockerRuntimeError::NotManaged);
+        }
+        Ok(inspected.config.and_then(|config| config.env).unwrap_or_default())
+    }
+
+    /// Replace a running deployment while retaining the old container stopped for rollback.
+    pub async fn update_bot(
+        &self,
+        manifest: &BotManifest,
+        current_container_id: &str,
+        current_version: &str,
+        current_digest: &str,
+        environment: &HashMap<String, String>,
+    ) -> Result<InstalledBot, DockerRuntimeError> {
+        let current = self.inspect_managed(current_container_id).await?;
+        let current_labels = current.config.as_ref().and_then(|config| config.labels.as_ref());
+        if !current_labels.is_some_and(|labels| {
+            labels.get(BOT_ID_LABEL).is_some_and(|value| value == &manifest.bot_id)
+                && labels.get(BOT_VERSION_LABEL).is_some_and(|value| value == current_version)
+                && labels.get(IMAGE_DIGEST_LABEL).is_some_and(|value| value == current_digest)
+        }) {
+            return Err(DockerRuntimeError::NotManaged);
+        }
+
+        let current_json = serde_json::to_value(&current)
+            .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+        let mounts = current_json.pointer("/Mounts").and_then(serde_json::Value::as_array)
+            .ok_or(DockerRuntimeError::VolumeOwnership)?;
+        let expected: HashMap<String, (&str, bool)> = manifest.volumes.iter().map(|volume| (
+            format!("noscape-{}-{}", manifest.bot_id, volume.name),
+            (volume.target.as_str(), volume.read_only),
+        )).collect();
+        let actual: HashMap<String, &serde_json::Value> = mounts.iter().filter_map(|mount| {
+            if mount.get("Type").and_then(serde_json::Value::as_str) != Some("volume") {
+                return None;
+            }
+            let name = mount.get("Name")?.as_str()?.to_owned();
+            Some((name, mount))
+        }).collect();
+        if actual.len() != expected.len() || expected.keys().any(|name| !actual.contains_key(name)) {
+            return Err(DockerRuntimeError::VolumeOwnership);
+        }
+
+        let mut binds = Vec::new();
+        let mut volume_names = Vec::new();
+        for (name, (target, read_only)) in &expected {
+            let mount = actual.get(name).ok_or(DockerRuntimeError::VolumeOwnership)?;
+            let destination = mount.get("Destination").and_then(serde_json::Value::as_str);
+            let writable = mount.get("RW").and_then(serde_json::Value::as_bool);
+            if destination != Some(*target) || writable != Some(!*read_only) {
+                return Err(DockerRuntimeError::VolumeOwnership);
+            }
+            let volume = self.client.inspect_volume(name).await?;
+            let volume_json = serde_json::to_value(volume)
+                .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+            let labels = volume_json.get("Labels").and_then(serde_json::Value::as_object);
+            if !labels.is_some_and(|labels| {
+                labels.get(MANAGED_LABEL).and_then(serde_json::Value::as_str) == Some("true")
+                    && labels.get(BOT_ID_LABEL).and_then(serde_json::Value::as_str) == Some(manifest.bot_id.as_str())
+            }) {
+                return Err(DockerRuntimeError::VolumeOwnership);
+            }
+            binds.push(format!("{name}:{target}:{}", if *read_only { "ro" } else { "rw" }));
+            volume_names.push(name.clone());
+        }
+
+        self.client.create_image(
+            Some(CreateImageOptions { from_image: manifest.image.as_str(), ..Default::default() }),
+            None,
+            None,
+        ).try_collect::<Vec<_>>().await?;
+        let image_info = self.client.inspect_image(&manifest.image).await?;
+        let image_json = serde_json::to_value(image_info)
+            .map_err(|_| DockerRuntimeError::InvalidImageMetadata)?;
+        let image_id = image_json.get("Id").and_then(serde_json::Value::as_str)
+            .ok_or(DockerRuntimeError::InvalidImageMetadata)?.to_owned();
+        let repository = manifest.image.rsplit_once(':').map(|(name, _)| name)
+            .ok_or(DockerRuntimeError::InvalidImageMetadata)?;
+        let digest = image_json.get("RepoDigests").and_then(serde_json::Value::as_array)
+            .and_then(|items| items.iter().filter_map(serde_json::Value::as_str)
+                .find_map(|value| value.strip_prefix(&format!("{repository}@"))))
+            .ok_or(DockerRuntimeError::UnverifiableImageDigest)?.to_owned();
+
+        let mut labels = HashMap::new();
+        labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
+        labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
+        labels.insert(BOT_VERSION_LABEL.to_owned(), manifest.version.clone());
+        labels.insert(IMAGE_DIGEST_LABEL.to_owned(), digest.clone());
+        let env = environment.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>();
+        let current_short = current_container_id.chars().take(8).collect::<String>();
+        let name = format!("noscape-{}-{}-{current_short}", manifest.bot_id, manifest.version);
+        let config = Config {
+            image: Some(image_id),
+            env: Some(env),
+            labels: Some(labels),
+            host_config: Some(HostConfig {
+                binds: Some(binds),
+                init: Some(true),
+                security_opt: Some(vec!["no-new-privileges:true".to_owned()]),
+                cap_drop: Some(vec!["ALL".to_owned()]),
+                pids_limit: Some(256),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let candidate = self.client.create_container(
+            Some(CreateContainerOptions { name: name.clone(), platform: None }),
+            config,
+        ).await?;
+
+        let old_was_running = current.state.as_ref().and_then(|state| state.status.as_ref())
+            .is_some_and(|status| status.to_string() == "running");
+        let operation = async {
+            if old_was_running {
+                self.client.stop_container(current_container_id, Some(StopContainerOptions { t: 10 })).await?;
+            }
+            self.client.start_container(&candidate.id, None::<StartContainerOptions<String>>).await?;
+            if let Some(policy) = &manifest.healthcheck {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(policy.startup_timeout_seconds);
+                loop {
+                    let state = self.client.inspect_container(&candidate.id, None::<InspectContainerOptions>).await?;
+                    let value = serde_json::to_value(state).map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+                    let health = value.pointer("/State/Health/Status").and_then(serde_json::Value::as_str)
+                        .ok_or(DockerRuntimeError::MissingHealthcheck)?;
+                    match health {
+                        "healthy" => break,
+                        "unhealthy" => return Err(DockerRuntimeError::Unhealthy),
+                        "starting" => {}
+                        _ => return Err(DockerRuntimeError::InvalidHealthStatus),
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(DockerRuntimeError::HealthcheckTimeout);
+                    }
+                    tokio::time::sleep(Duration::from_secs_f64(policy.poll_interval_seconds)).await;
+                }
+            }
+            let state = self.client.inspect_container(&candidate.id, None::<InspectContainerOptions>).await?;
+            let value = serde_json::to_value(state).map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+            if value.pointer("/State/Status").and_then(serde_json::Value::as_str) != Some("running") {
+                return Err(DockerRuntimeError::ContainerNotRunning);
+            }
+            Ok::<(), DockerRuntimeError>(())
+        }.await;
+
+        if let Err(error) = operation {
+            let _ = self.client.remove_container(&candidate.id, None::<bollard::query_parameters::RemoveContainerOptions>).await;
+            if old_was_running {
+                if let Err(restore_error) = self.client.start_container(current_container_id, None::<StartContainerOptions<String>>).await {
+                    tracing::error!(error = %restore_error, bot_id = %manifest.bot_id, "Failed to restore previous deployment after update failure");
+                    return Err(DockerRuntimeError::RecoveryFailed);
+                }
+            }
+            return Err(error);
+        }
+
+        Ok(InstalledBot {
+            bot_id: manifest.bot_id.clone(),
+            container_id: candidate.id,
+            container_name: name,
+            version: manifest.version.clone(),
+            image: manifest.image.clone(),
+            image_digest: digest,
+            volume_names,
+            state: "running".to_owned(),
+        })
+    }
+
+    /// Undo an update whose SQLite state write failed: remove the candidate and restart old.
+    pub async fn recover_failed_update(
+        &self,
+        candidate_id: &str,
+        previous_id: &str,
+        bot_id: &str,
+    ) -> Result<(), DockerRuntimeError> {
+        self.remove_bot_container(candidate_id, bot_id).await?;
+        self.inspect_managed(previous_id).await?;
+        self.client.start_container(previous_id, None::<StartContainerOptions<String>>).await?;
+        Ok(())
+    }
+
+    /// Activate a retained previous container and leave the current one stopped.
+    pub async fn rollback_bot(
+        &self,
+        bot_id: &str,
+        current_id: &str,
+        current_version: &str,
+        current_digest: &str,
+        previous_id: &str,
+        previous_version: &str,
+        previous_digest: &str,
+    ) -> Result<(), DockerRuntimeError> {
+        let current = self.inspect_managed(current_id).await?;
+        let previous = self.inspect_managed(previous_id).await?;
+        for (container, version, digest) in [
+            (&current, current_version, current_digest),
+            (&previous, previous_version, previous_digest),
+        ] {
+            let labels = container.config.as_ref().and_then(|config| config.labels.as_ref());
+            if !labels.is_some_and(|labels| {
+                labels.get(BOT_ID_LABEL).is_some_and(|value| value == bot_id)
+                    && labels.get(BOT_VERSION_LABEL).is_some_and(|value| value == version)
+                    && labels.get(IMAGE_DIGEST_LABEL).is_some_and(|value| value == digest)
+            }) {
+                return Err(DockerRuntimeError::NotManaged);
+            }
+        }
+        let previous_running = previous.state.as_ref().and_then(|state| state.status.as_ref())
+            .is_some_and(|status| status.to_string() == "running");
+        if previous_running {
+            return Err(DockerRuntimeError::PreviousDeploymentRunning);
+        }
+        let current_running = current.state.as_ref().and_then(|state| state.status.as_ref())
+            .is_some_and(|status| status.to_string() == "running");
+        if current_running {
+            self.client.stop_container(current_id, Some(StopContainerOptions { t: 10 })).await?;
+        }
+        let result = async {
+            self.client.start_container(previous_id, None::<StartContainerOptions<String>>).await?;
+            let started = self.inspect_managed(previous_id).await?;
+            if !started.state.as_ref().and_then(|state| state.status.as_ref())
+                .is_some_and(|status| status.to_string() == "running") {
+                return Err(DockerRuntimeError::ContainerNotRunning);
+            }
+            Ok::<(), DockerRuntimeError>(())
+        }.await;
+        if let Err(error) = result {
+            let _ = self.client.stop_container(previous_id, Some(StopContainerOptions { t: 10 })).await;
+            if current_running {
+                if let Err(restore_error) = self.client.start_container(current_id, None::<StartContainerOptions<String>>).await {
+                    tracing::error!(error = %restore_error, bot_id = %bot_id, "Failed to restore current deployment after rollback failure");
+                    return Err(DockerRuntimeError::RecoveryFailed);
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
 
     /// Remove a deployment container only after verifying its Noscape and bot ownership labels.
     pub async fn remove_bot_container(
