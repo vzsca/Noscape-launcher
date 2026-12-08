@@ -4,6 +4,7 @@ mod api;
 mod config;
 mod docker;
 mod manifest;
+mod releases;
 mod store;
 
 use api::AppState;
@@ -33,10 +34,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Keep the existing SQLite schema available for the later deployment API port.
     let database = Arc::new(store::DeploymentStore::connect(&settings.state_db).await?);
     let docker = Arc::new(docker::DockerRuntime::connect()?);
+    let releases = Arc::new(releases::GitHubReleaseClient::new()?);
     let state = AppState {
         docker,
         manifest_dir: settings.manifest_dir,
         store: database,
+        releases,
     };
 
     let app = api::router(state).layer(TraceLayer::new_for_http());
