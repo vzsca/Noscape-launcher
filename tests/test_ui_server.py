@@ -33,6 +33,13 @@ def test_core_url_rejects_credentials(monkeypatch):
         _core_url()
 
 
+@pytest.mark.parametrize("value", ["http://127.0.0.1:invalid", "http://127.0.0.1:70000"])
+def test_core_url_rejects_invalid_ports(monkeypatch, value):
+    monkeypatch.setenv("NOSCAPE_CORE_URL", value)
+    with pytest.raises(ValueError, match="loopback"):
+        _core_url()
+
+
 def test_core_url_uses_configured_core_port_when_unset(monkeypatch):
     monkeypatch.delenv("NOSCAPE_CORE_URL", raising=False)
     monkeypatch.setenv("NOSCAPE_PORT", "9876")
@@ -134,6 +141,20 @@ def test_ui_rejects_non_local_host_header():
         request = Request(
             f"http://127.0.0.1:{server.server_port}/",
             headers={"Host": "attacker.example"},
+        )
+        with pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        assert error.value.code == 421
+    finally:
+        _close(server, thread)
+
+
+def test_ui_rejects_host_header_with_userinfo():
+    server, thread = _serve()
+    try:
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/",
+            headers={"Host": f"attacker.example@localhost:{server.server_port}"},
         )
         with pytest.raises(HTTPError) as error:
             urlopen(request, timeout=2)
