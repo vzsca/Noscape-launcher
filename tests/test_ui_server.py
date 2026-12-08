@@ -52,7 +52,19 @@ def test_ui_serves_index_and_security_headers():
         _close(server, thread)
 
 
-@pytest.mark.parametrize("path", ["/dashboard", "/catalogue", "/containers", "/health", "/status", "/settings", "/login", "/bots/sample-bot"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/dashboard",
+        "/catalogue",
+        "/containers",
+        "/health",
+        "/status",
+        "/settings",
+        "/login",
+        "/bots/sample-bot",
+    ],
+)
 def test_client_side_routes_serve_the_app_shell(path):
     server, thread = _serve()
     try:
@@ -66,7 +78,8 @@ def test_client_side_routes_serve_the_app_shell(path):
 def test_static_modules_are_served_with_javascript_content_type():
     server, thread = _serve()
     try:
-        with urlopen(f"http://127.0.0.1:{server.server_port}/assets/js/main.js", timeout=2) as response:
+        url = f"http://127.0.0.1:{server.server_port}/assets/js/main.js"
+        with urlopen(url, timeout=2) as response:
             assert "javascript" in response.headers.get("Content-Type", "")
             assert "startRouter" in response.read().decode("utf-8")
     finally:
@@ -122,20 +135,6 @@ def test_ui_rejects_non_local_or_malformed_host_header(host):
         request = Request(
             f"http://127.0.0.1:{server.server_port}/",
             headers={"Host": host if "@" in host else f"{host}:{server.server_port}"},
-        )
-        with pytest.raises(HTTPError) as error:
-            urlopen(request, timeout=2)
-        assert error.value.code == 421
-    finally:
-        _close(server, thread)
-
-
-def test_ui_rejects_non_local_host_header():
-    server, thread = _serve()
-    try:
-        request = Request(
-            f"http://127.0.0.1:{server.server_port}/",
-            headers={"Host": "attacker.example"},
         )
         with pytest.raises(HTTPError) as error:
             urlopen(request, timeout=2)
