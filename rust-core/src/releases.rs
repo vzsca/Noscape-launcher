@@ -58,6 +58,26 @@ pub struct ReleaseInfo {
     pub current: bool,
 }
 
+fn validate_api_base(api_base: &str) -> Result<String, ReleaseError> {
+    let parsed = reqwest::Url::parse(api_base).map_err(|_| ReleaseError::InvalidApiBase)?;
+    let clean_url = parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path() == "/"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    let official_github = parsed.scheme() == "https"
+        && parsed.host_str() == Some("api.github.com")
+        && parsed.port().is_none();
+    let loopback_http = parsed.scheme() == "http"
+        && parsed.host_str().is_some_and(|host| {
+            host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+        });
+    if !clean_url || (!official_github && !loopback_http) {
+        return Err(ReleaseError::InvalidApiBase);
+    }
+    Ok(api_base.trim_end_matches('/').to_owned())
+}
+
 #[derive(Clone)]
 pub struct GitHubReleaseClient {
     client: Client,
@@ -82,15 +102,7 @@ impl GitHubReleaseClient {
             .build()?;
         let api_base = std::env::var("NOSCAPE_GITHUB_API_BASE")
             .unwrap_or_else(|_| "https://api.github.com".to_owned());
-        let parsed = reqwest::Url::parse(&api_base).map_err(|_| ReleaseError::InvalidApiBase)?;
-        let loopback_http = parsed.scheme() == "http"
-            && parsed.host_str().is_some_and(|host| {
-                host == "localhost" || host == "127.0.0.1" || host == "[::1]"
-            });
-        if parsed.scheme() != "https" && !loopback_http {
-            return Err(ReleaseError::InvalidApiBase);
-        }
-        let api_base = api_base.trim_end_matches('/').to_owned();
+        let api_base = validate_api_base(&api_base)?;
         Ok(Self { client, api_base })
     }
 
@@ -175,6 +187,34 @@ mod tests {
         GitHubReleaseClient {
             client: Client::builder().build().expect("HTTP client"),
             api_base,
+        }
+    }
+
+    #[test]
+    fn api_base_allows_only_github_and_loopback_test_servers() {
+        for valid in [
+            "https://api.github.com",
+            "https://api.github.com/",
+            "http://127.0.0.1:12345",
+            "http://localhost:12345",
+            "http://[::1]:12345",
+        ] {
+            assert!(validate_api_base(valid).is_ok(), "{valid}");
+        }
+        for invalid in [
+            "https://example.com",
+            "https://api.github.com.evil.example",
+            "http://example.com",
+            "https://user@api.github.com",
+            "https://api.github.com:8443",
+            "https://api.github.com/other",
+            "https://api.github.com/?redirect=example.com",
+            "https://api.github.com/#fragment",
+        ] {
+            assert!(
+                matches!(validate_api_base(invalid), Err(ReleaseError::InvalidApiBase)),
+                "{invalid}"
+            );
         }
     }
 
