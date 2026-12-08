@@ -195,6 +195,10 @@ impl DockerRuntime {
                 security_opt: Some(vec!["no-new-privileges:true".to_owned()]),
                 cap_drop: Some(vec!["ALL".to_owned()]),
                 pids_limit: Some(256),
+                restart_policy: Some(bollard::models::RestartPolicy {
+                    name: Some(bollard::models::RestartPolicyNameEnum::UNLESS_STOPPED),
+                    maximum_retry_count: None,
+                }),
                 ..Default::default()
             }),
             ..Default::default()
@@ -378,6 +382,10 @@ impl DockerRuntime {
                 security_opt: Some(vec!["no-new-privileges:true".to_owned()]),
                 cap_drop: Some(vec!["ALL".to_owned()]),
                 pids_limit: Some(256),
+                restart_policy: Some(bollard::models::RestartPolicy {
+                    name: Some(bollard::models::RestartPolicyNameEnum::UNLESS_STOPPED),
+                    maximum_retry_count: None,
+                }),
                 ..Default::default()
             }),
             ..Default::default()
