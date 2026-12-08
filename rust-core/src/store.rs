@@ -277,3 +277,57 @@ impl DeploymentStore {
             .collect()
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::DeploymentStore;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn deployment_writes_are_atomic_and_history_is_preserved() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let store = DeploymentStore::connect(database.to_str().expect("database path"))
+            .await
+            .expect("initialize store");
+
+        store.record_deployment(
+            "sample-bot", "container-old", "sample-old", "1.0.0",
+            "ghcr.io/vzsca/sample-bot:1.0.0", "sha256:old",
+            &["noscape-sample-bot-data".to_owned()], "running", "install",
+        ).await.expect("record initial deployment");
+
+        store.record_deployment(
+            "sample-bot", "container-new", "sample-new", "1.1.0",
+            "ghcr.io/vzsca/sample-bot:1.1.0", "sha256:new",
+            &["noscape-sample-bot-data".to_owned()], "running", "update",
+        ).await.expect("record update");
+
+        let current = store.get_current("sample-bot").await
+            .expect("read current deployment").expect("current deployment exists");
+        assert_eq!(current.container_id, "container-new");
+        assert_eq!(current.version, "1.1.0");
+        assert_eq!(current.volume_names, vec!["noscape-sample-bot-data"]);
+
+        let history = store.list_history("sample-bot", 20).await
+            .expect("read history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].action, "update");
+        assert_eq!(history[1].action, "install");
+
+        let previous = store.get_previous("sample-bot", "container-new").await
+            .expect("read previous deployment").expect("previous deployment exists");
+        assert_eq!(previous.container_id, "container-old");
+        assert_eq!(previous.version, "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn missing_deployment_returns_none_and_history_is_empty() {
+        let store = DeploymentStore::connect(":memory:")
+            .await
+            .expect("initialize in-memory store");
+        assert!(store.get_current("missing-bot").await.expect("query succeeds").is_none());
+        assert!(store.list_history("missing-bot", 20).await.expect("query succeeds").is_empty());
+    }
+}
