@@ -123,7 +123,8 @@ def main():
                 status, result = request(
                     base, f"/api/v1/containers/{container_id}/{action}", "POST", {}
                 )
-                assert status == 200 and result["state"] == "running", (action, result)
+                expected_state = "exited" if action == "stop" else "running"
+                assert status == 200 and result["state"] == expected_state, (action, result)
 
             status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
             assert status == 200
