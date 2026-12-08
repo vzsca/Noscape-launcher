@@ -93,6 +93,16 @@ def stop_process(process: subprocess.Popen):
         process.wait(timeout=5)
 
 
+def assert_restart_policy(container_id: str):
+    policy = subprocess.check_output(
+        [
+            "docker", "inspect", "--format",
+            "{{.HostConfig.RestartPolicy.Name}}", container_id,
+        ],
+        text=True,
+    ).strip()
+    assert policy == "unless-stopped", (container_id, policy)
+
 def main():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -154,6 +164,7 @@ def main():
             assert installed["version"] == INITIAL_VERSION
             assert installed["state"] == "running"
             assert installed["image_digest"].startswith("sha256:")
+            assert_restart_policy(container_id)
 
             status, containers = request(base, "/api/v1/containers")
             assert status == 200
@@ -230,6 +241,7 @@ def main():
             assert updated_container_id != container_id
             assert updated["version"] == UPDATE_VERSION
             assert updated["state"] == "running"
+            assert_restart_policy(updated_container_id)
 
             status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
             assert status == 200
