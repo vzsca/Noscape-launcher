@@ -66,3 +66,16 @@ jobs:
           NOSCAPE_RUST_E2E_IMAGE: ghcr.io/vzsca/noscape-rust-e2e:0.1.1
           NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
         run: python3 rust-core/tests/docker_e2e.py
+
+      - name: Set up Python for the real UI proxy smoke test
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Noscape UI package
+        run: python -m pip install -e .
+
+      - name: Verify the actual UI proxy against Rust Core
+        env:
+          NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
+        run: python rust-core/tests/ui_proxy_e2e.py
