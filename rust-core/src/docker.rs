@@ -150,7 +150,7 @@ impl DockerRuntime {
             let mut volume_labels = HashMap::new();
             volume_labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
             volume_labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
-            self.client.create_volume(Some(CreateVolumeOptions {
+            self.client.create_volume(CreateVolumeOptions {
                 name: name.clone(),
                 driver: "local".to_owned(),
                 driver_opts: HashMap::new(),
