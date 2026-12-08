@@ -157,7 +157,7 @@ impl GitHubReleaseClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_release_version, GitHubReleaseClient, ReleaseError};
+    use super::{parse_release_version, validate_api_base, GitHubReleaseClient, ReleaseError};
     use reqwest::Client;
     use std::{
         io::{Read, Write},
