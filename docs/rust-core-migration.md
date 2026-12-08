@@ -38,7 +38,7 @@ The Rust branch currently serves these compatible routes:
 - `POST /api/v1/containers/{container_id}/restart`
 - `GET /api/v1/containers/{container_id}/logs?tail=200`
 
-The manifest reader validates the existing JSON contract, ignores symlinks/non-JSON files, rejects duplicate IDs, and returns deterministic bot ordering. Docker listing is filtered by the Noscape ownership label; individual actions and log reads re-inspect ownership before operating on a container. The log tail is bounded.
+The manifest reader validates the existing JSON contract, ignores symlinks/non-JSON files, rejects duplicate IDs, and returns deterministic bot ordering. Docker listing is filtered by the Noscape ownership label; individual actions and log reads re-inspect ownership before operating on a container. The log tail is bounded. Rust and Python Core now use the same explicit bind-host allowlist (`127.0.0.1`, `localhost`, `::1`); other loopback-range addresses such as `127.0.0.2`, wildcard addresses and LAN interfaces are rejected by both implementations.
 
 The Rust installation flow validates environment input, pulls the manifest-approved image, verifies its repository digest, creates the container using the immutable image ID, creates and verifies bot-owned named volumes, applies container hardening, and waits for a required Docker HEALTHCHECK before persisting deployment state.
 
@@ -66,7 +66,7 @@ Preserve the existing deployment safety rules:
 
 ## Stages
 
-1. **Foundation and container parity (implemented; CI green):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
+1. **Foundation and container parity (implemented; CI green):** Rust crate, explicit Python/Rust loopback host allowlist parity, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
 2. **Persistence and release reads (implemented; CI green):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
 3. **Deployment engine (implemented; deeper failure-injection coverage pending):** installation, configuration/version update and rollback are ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization, stopped previous-container retention and recovery attempts. Real Docker E2E covers successful update/rollback and a SQLite history-write failure that verifies candidate cleanup and restoration of the previous running container.
 4. **Contract parity (partially validated):** configuration, requested stable release selection, strict install/update request validation, query-parameter validation, install/update/rollback status behavior and missing-deployment responses have been aligned. The 19-case Python/Rust HTTP status and validation matrix passes, with full payload comparisons for deterministic successful responses. Full response-payload comparison for mutation/release/error responses remains outstanding.
