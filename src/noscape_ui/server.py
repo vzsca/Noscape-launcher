@@ -33,6 +33,10 @@ def _core_url() -> str:
     default_port = Settings.from_env().port
     value = os.getenv("NOSCAPE_CORE_URL", f"http://127.0.0.1:{default_port}").strip().rstrip("/")
     parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("NOSCAPE_CORE_URL must be an HTTP loopback origin") from exc
     if (
         parsed.scheme != "http"
         or parsed.hostname not in _LOOPBACK_HOSTS
@@ -41,6 +45,7 @@ def _core_url() -> str:
         or parsed.path
         or parsed.query
         or parsed.fragment
+        or (port is not None and not 1 <= port <= 65535)
     ):
         raise ValueError("NOSCAPE_CORE_URL must be an HTTP loopback origin")
     return value
@@ -71,7 +76,15 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
         try:
             host = urlsplit("//" + self.headers.get("Host", ""))
             port = host.port if host.port is not None else 80
-            return host.hostname in _LOOPBACK_HOSTS and port == self.server.server_port
+            return (
+                host.hostname in _LOOPBACK_HOSTS
+                and host.username is None
+                and host.password is None
+                and not host.path
+                and not host.query
+                and not host.fragment
+                and port == self.server.server_port
+            )
         except ValueError:
             return False
 
