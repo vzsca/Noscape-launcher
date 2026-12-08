@@ -162,7 +162,7 @@ mod tests {
             let length = stream.read(&mut request).expect("read request");
             let request = String::from_utf8_lossy(&request[..length]).into_owned();
             let response = format!(
-                "HTTP/1.1 {status}\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).expect("write response");
