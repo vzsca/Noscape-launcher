@@ -60,7 +60,7 @@ try {
   await page.goto(origin + "/dashboard");
   await page.locator("#new-bot").click();
   await page.waitForURL("**/catalogue");
-  if (!(await page.locator("#page h1").innerText()).toLowerCase().includes("catalogue")) {
+  if (!(await page.locator("#page h1").innerText()).toLowerCase().includes("add a bot")) {
     throw new Error("Client-side navigation did not render the catalogue");
   }
 
