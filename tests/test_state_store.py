@@ -62,3 +62,11 @@ def test_unknown_bot_has_no_deployment_record(tmp_path):
     store = DeploymentStore(tmp_path / "noscape.db")
     assert store.get_current("missing") is None
     assert store.list_history("missing") == []
+
+
+def test_in_memory_store_keeps_schema_and_records_across_operations():
+    store = DeploymentStore(":memory:")
+    store.record_deployment(**deployment())
+
+    assert store.get_current("sample-bot")["container_id"] == "container-1"
+    assert store.list_history("sample-bot")[0]["version"] == "1.2.3"

@@ -161,10 +161,23 @@ def test_update_bot_configuration_recreates_deployment_without_returning_secrets
         ],
     }
     (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="installed-container",
+        container_name="noscape-sample-bot",
+        version="1.2.3",
+        image="ghcr.io/vzsca/sample-bot:1.2.3",
+        image_digest="sha256:abc123",
+        volume_names=[],
+    )
     app = create_app(
         lambda: FakeRuntime(),
         lambda: ManifestRegistry(tmp_path),
         lambda runtime: FakeConfigurationDeploymentService(runtime),
+        state_store_factory=lambda: store,
     )
 
     response = TestClient(app).post(
@@ -175,6 +188,78 @@ def test_update_bot_configuration_recreates_deployment_without_returning_secrets
     assert response.status_code == 200
     assert response.json()["version"] == "1.2.3"
     assert "replacement-secret" not in response.text
+
+
+
+
+def test_configuration_update_keeps_installed_release_when_catalogue_is_older(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.0.0",
+        "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+        "environment": [{"name": "OWNER_ID", "required": True}],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="installed-container",
+        container_name="noscape-sample-bot",
+        version="2.0.0",
+        image="ghcr.io/vzsca/sample-bot:2.0.0",
+        image_digest="sha256:installed",
+        volume_names=[],
+    )
+
+    class CapturingDeploymentService(FakeDeploymentService):
+        def update(self, target_manifest, environment):
+            assert target_manifest.version == "2.0.0"
+            assert target_manifest.image == "ghcr.io/vzsca/sample-bot:2.0.0"
+            assert environment == {"OWNER_ID": "new-owner"}
+            return self._result(target_manifest.bot_id, target_manifest.version)
+
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: CapturingDeploymentService(runtime),
+        state_store_factory=lambda: store,
+    )
+    response = TestClient(app).post(
+        "/api/v1/bots/sample-bot/configuration",
+        json={"environment": {"OWNER_ID": "new-owner"}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["version"] == "2.0.0"
+
+
+def test_configuration_update_returns_404_without_current_deployment(tmp_path):
+    manifest = {
+        "bot_id": "sample-bot",
+        "name": "Sample Bot",
+        "version": "1.0.0",
+        "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+        "environment": [{"name": "OWNER_ID", "required": True}],
+    }
+    (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    app = create_app(
+        lambda: FakeRuntime(),
+        lambda: ManifestRegistry(tmp_path),
+        lambda runtime: FakeDeploymentService(runtime),
+        state_store_factory=lambda: store,
+    )
+    response = TestClient(app).post(
+        "/api/v1/bots/sample-bot/configuration",
+        json={"environment": {"OWNER_ID": "new-owner"}},
+    )
+
+    assert response.status_code == 404
 
 
 def test_update_bot_configuration_rejects_empty_changes(tmp_path):

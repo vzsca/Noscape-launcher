@@ -1,120 +1,42 @@
 <!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#0a1d2e">
-    <meta name="description" content="Local control panel for Noscape-managed Docker bots.">
-    <title>Noscape Launcher</title>
-    <link rel="stylesheet" href="/styles.css">
-    <script src="/app.js" defer></script>
-  </head>
-  <body>
-    <div class="app-shell">
-      <aside class="sidebar">
-        <a class="brand" href="#" data-view="overview" aria-label="Noscape home">
-          <span class="brand-mark">N</span>
-          <span><strong>NOSCAPE</strong><small>LAUNCHER</small></span>
-        </a>
-        <div class="side-label">WORKSPACE</div>
-        <nav class="navigation" aria-label="Main navigation">
-          <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span>Overview</button>
-          <button class="nav-item" data-view="bots"><span class="nav-icon">◈</span>Bots<span class="nav-count" id="bot-nav-count">0</span></button>
-          <button class="nav-item" data-view="containers"><span class="nav-icon">▣</span>Containers<span class="nav-count" id="container-nav-count">0</span></button>
-          <button class="nav-item" data-view="activity"><span class="nav-icon">≋</span>Activity</button>
-        </nav>
-        <div class="sidebar-bottom">
-          <div class="core-card">
-            <div class="core-card-top"><span class="status-dot" id="sidebar-status-dot"></span><span>CORE STATUS</span></div>
-            <strong id="sidebar-status">Connecting…</strong>
-            <small id="sidebar-version">API · 127.0.0.1:8765</small>
-          </div>
-          <div class="sidebar-footer"><span class="tiny-mark">N</span> Local control plane <span class="version-tag">v0.1</span></div>
-        </div>
-      </aside>
-
-      <main class="main-content">
-        <header class="topbar">
-          <div class="breadcrumbs"><span>NOSCAPE</span><span class="crumb-sep">/</span><strong id="page-crumb">Overview</strong></div>
-          <div class="topbar-right">
-            <span class="connection-label"><span class="status-dot" id="top-status-dot"></span><span id="top-status">Connecting to Core</span></span>
-            <button class="icon-button" id="refresh-button" title="Refresh data" aria-label="Refresh data">↻</button>
-          </div>
-        </header>
-
-        <section class="page active" id="page-overview">
-          <div class="page-heading">
-            <div><div class="eyebrow">LOCAL CONTROL PLANE</div><h1>Overview</h1><p class="page-description">Monitor your bots and Docker runtime from one place.</p></div>
-            <button class="button button-primary" data-action="navigate-bots">Explore bots <span>↗</span></button>
-          </div>
-          <div class="metric-grid">
-            <article class="metric-card"><div class="metric-label">CORE STATUS <span class="metric-symbol">⌘</span></div><div class="metric-value" id="metric-core">—</div><div class="metric-foot" id="metric-core-foot">Waiting for API</div></article>
-            <article class="metric-card"><div class="metric-label">AVAILABLE BOTS <span class="metric-symbol">◈</span></div><div class="metric-value" id="metric-bots">0</div><div class="metric-foot">In local manifest catalogue</div></article>
-            <article class="metric-card"><div class="metric-label">MANAGED CONTAINERS <span class="metric-symbol">▣</span></div><div class="metric-value" id="metric-containers">0</div><div class="metric-foot" id="metric-running-foot">0 running</div></article>
-            <article class="metric-card"><div class="metric-label">INSTALLED BOTS <span class="metric-symbol">⬡</span></div><div class="metric-value" id="metric-installed">0</div><div class="metric-foot">Tracked deployment records</div></article>
-          </div>
-          <div class="content-grid">
-            <section class="panel">
-              <div class="panel-heading"><div><div class="eyebrow">RUNTIME</div><h2>Managed containers</h2></div><button class="text-button" data-view="containers">View all <span>→</span></button></div>
-              <div id="overview-containers" class="container-list"><div class="empty-state">Loading runtime…</div></div>
-            </section>
-            <section class="panel">
-              <div class="panel-heading"><div><div class="eyebrow">CATALOGUE</div><h2>Available bots</h2></div><button class="text-button" data-view="bots">Browse <span>→</span></button></div>
-              <div id="overview-bots" class="mini-bot-list"><div class="empty-state">Loading catalogue…</div></div>
-            </section>
-          </div>
-          <section class="panel note-panel"><div class="note-icon">i</div><div><strong>Local-only control</strong><p>The UI and Core bind to loopback. Docker access is privileged; do not expose either service to an untrusted network.</p></div></section>
-        </section>
-
-        <section class="page" id="page-bots">
-          <div class="page-heading"><div><div class="eyebrow">CATALOGUE</div><h1>Bots</h1><p class="page-description">Install and manage applications registered in your local manifests.</p></div><span class="subtle-count" id="bots-count">0 BOTS</span></div>
-          <div class="toolbar"><div class="search-wrap"><span>⌕</span><input id="bot-search" type="search" placeholder="Filter bots…" autocomplete="off"></div><span class="toolbar-hint">Only trusted local manifests are shown</span></div>
-          <div id="bots-grid" class="bot-grid"><div class="empty-state">Loading catalogue…</div></div>
-        </section>
-
-        <section class="page" id="page-containers">
-          <div class="page-heading"><div><div class="eyebrow">DOCKER ENGINE</div><h1>Containers</h1><p class="page-description">Runtime state and controls for containers managed by Noscape.</p></div><span class="subtle-count" id="containers-count">0 CONTAINERS</span></div>
-          <div id="containers-list" class="container-table"><div class="empty-state">Loading containers…</div></div>
-        </section>
-
-        <section class="page" id="page-activity">
-          <div class="page-heading"><div><div class="eyebrow">DEPLOYMENT RECORDS</div><h1>Activity</h1><p class="page-description">Install, update and rollback history recorded by the Core.</p></div><button class="button button-secondary" id="activity-refresh">Refresh history</button></div>
-          <div id="activity-list" class="panel activity-list"><div class="empty-state">Select a bot to load its deployment history.</div></div>
-        </section>
-
-        <section class="page" id="page-bot-detail">
-          <div class="page-heading detail-heading"><div><button class="back-link" data-view="bots">← Back to bots</button><div class="eyebrow" id="detail-eyebrow">BOT MANAGEMENT</div><h1 id="detail-title">Bot</h1><p class="page-description" id="detail-description"></p></div><span id="detail-status" class="status-pill status-neutral">Not installed</span></div>
-          <div id="detail-content" class="detail-grid"></div>
-        </section>
-      </main>
-    </div>
-
-    <div class="toast-region" id="toast-region" aria-live="polite"></div>
-    <dialog id="install-dialog" class="modal">
-      <form id="install-form" method="dialog">
-        <div class="modal-heading"><div><div class="eyebrow">NEW DEPLOYMENT</div><h2 id="install-title">Install bot</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
-        <p class="modal-description">Configuration is sent directly to the local Core and is not saved by the UI.</p>
-        <div id="install-fields" class="form-fields"></div>
-        <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Cancel</button><button class="button button-primary" id="install-submit" type="submit">Install bot</button></div>
-      </form>
-    </dialog>
-    <dialog id="config-dialog" class="modal">
-      <form id="config-form" method="dialog">
-        <div class="modal-heading"><div><div class="eyebrow">BOT CONFIGURATION</div><h2 id="config-title">Edit bot configuration</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
-        <p class="modal-description">Enter only the values you want to replace. Leave a field blank to keep its current value. Existing secrets are never displayed. The container will be recreated and the previous deployment retained for rollback.</p>
-        <div id="config-fields" class="form-fields"></div>
-        <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Cancel</button><button class="button button-primary" id="config-submit" type="submit">Apply configuration</button></div>
-      </form>
-    </dialog>
-    <dialog id="logs-dialog" class="modal logs-modal">
-      <div class="modal-heading"><div><div class="eyebrow">DOCKER OUTPUT</div><h2 id="logs-title">Container logs</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
-      <pre class="log-output" id="logs-output">Loading logs…</pre>
-      <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Close</button><button class="button button-primary" id="copy-logs">Copy logs</button></div>
-    </dialog>
-    <dialog id="confirm-dialog" class="modal confirm-modal">
-      <div class="modal-heading"><div><div class="eyebrow">CONFIRM ACTION</div><h2 id="confirm-title">Are you sure?</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button></div>
-      <p class="modal-description" id="confirm-description"></p>
-      <div class="modal-actions"><button class="button button-secondary" type="button" data-close-dialog>Cancel</button><button class="button button-danger" id="confirm-submit">Confirm</button></div>
-    </dialog>
-  </body>
-</html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0b0b0c"><title>Noscape Launcher</title><link rel="stylesheet" href="/assets/css/base.css"><script type="module" src="/assets/js/main.js"></script></head><body>
+<div id="app" class="app-shell">
+<aside class="sidebar" id="sidebar">
+<div class="brand-row"><div class="brand-mark">N</div><strong class="brand-name">Noscape</strong><button id="collapse-sidebar" class="tiny-icon collapse-btn" aria-label="Collapse sidebar" title="Collapse sidebar" type="button">◧</button></div>
+<nav class="primary-nav" aria-label="Main">
+<a id="new-bot" class="nav-item" href="/catalogue" data-link="catalogue"><span class="nav-icon">＋</span><span class="nav-text">Add a bot</span></a>
+<a class="nav-item" href="/dashboard" data-link="dashboard"><span class="nav-icon">◧</span><span class="nav-text">Dashboard</span></a>
+<a class="nav-item" href="/containers" data-link="containers"><span class="nav-icon">▣</span><span class="nav-text">Containers</span></a>
+<a class="nav-item" href="/health" data-link="health"><span class="nav-icon">♡</span><span class="nav-text">Noscape Health</span><span class="nav-pill"><span id="core-dot" class="status-dot idle"></span><span id="core-health" class="health-state">…</span></span></a>
+</nav>
+<div class="sidebar-scroll">
+<div class="sidebar-section-heading"><span class="nav-label">Your bots</span><button id="refresh-bots" class="tiny-icon" title="Refresh" type="button">↻</button></div>
+<nav id="bot-list" class="bot-list" aria-label="Installed bots"></nav>
+</div>
+<div class="sidebar-bottom">
+<div class="popover hidden" id="bot-popover" role="menu" aria-label="Selected bot">
+<p class="popover-title">BOT</p>
+<div class="popover-state"><span id="popover-dot" class="status-dot idle"></span><div><strong id="popover-state-label">Off</strong><small id="popover-bot-name">No bot installed</small></div></div>
+<div class="popover-actions"><button id="bot-toggle" class="primary wide" type="button">Turn on</button><button id="bot-restart" class="secondary-button wide" type="button">Restart</button></div>
+<p class="popover-title">CHANGE BOT</p>
+<div id="popover-bots" class="popover-list"></div>
+<a id="popover-open" class="popover-link" href="/catalogue" data-link="catalogue">Add a bot…</a>
+</div>
+<div class="popover hidden" id="account-popover" role="menu" aria-label="Operator">
+<p class="popover-title">OPERATOR</p>
+<div class="popover-account"><strong id="popover-account-name">Local operator</strong><small>No API authentication. The Core only listens on loopback.</small></div>
+<a class="popover-link" href="/settings" data-link="settings">Settings</a>
+<a class="popover-link" href="/login" data-link="login">Change operator…</a>
+</div>
+<button id="bot-button" class="status-button" type="button" aria-haspopup="menu" aria-expanded="false"><span id="bot-dot" class="status-dot idle"></span><span class="status-button-copy"><strong id="bot-status-label">Bot off</strong><small id="bot-status-name">No bot installed</small></span><span class="status-chevron">⌃</span></button>
+<div class="account-row"><div id="account-avatar" class="account-avatar">O</div><div class="account-copy"><strong id="account-name">Local operator</strong><small id="account-status">127.0.0.1</small></div><button id="account-menu" class="tiny-icon" aria-label="Operator info" aria-haspopup="menu" aria-expanded="false" type="button">···</button></div>
+</div>
+</aside>
+<main class="main">
+<header class="topbar"><button id="open-sidebar" class="tiny-icon open-btn hidden" aria-label="Open sidebar" type="button">◨</button><div class="breadcrumb"><strong id="view-title">Noscape</strong></div></header>
+<div id="notice" class="notice hidden" role="status"></div>
+<div id="page" class="page"></div>
+</main></div>
+<dialog id="confirm-dialog" class="modal"><form method="dialog" id="confirm-form"><h2 id="confirm-title">Confirm</h2><p id="confirm-message" class="modal-text"></p><div class="modal-actions"><button class="secondary-button" value="cancel" id="confirm-cancel" type="button">Cancel</button><button class="primary" id="confirm-ok" type="submit">Confirm</button></div></form></dialog>
+<dialog id="env-dialog" class="modal wide-modal"><form id="env-form"><h2 id="env-title">Configure</h2><p id="env-description" class="modal-text"></p><div id="env-fields" class="env-fields"></div><p id="env-error" class="error" role="alert"></p><div class="modal-actions"><button class="secondary-button" id="env-cancel" type="button">Cancel</button><button class="primary" id="env-submit" type="submit">Continue</button></div></form></dialog>
+</body></html>
