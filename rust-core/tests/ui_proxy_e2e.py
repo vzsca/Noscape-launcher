@@ -80,7 +80,7 @@ def main() -> None:
             "name": "Noscape Rust UI E2E",
             "description": "Fixture used to validate the real UI-to-Rust-Core proxy.",
             "version": "0.1.1",
-            "image": "ghcr.io/vzsca/noscape-rust-e2e:0.1.1",
+            "image": "ghcr.io/vzsca/noscape-rust-ui-e2e:0.1.1",
             "release_repository": f"vzsca/{BOT_ID}",
             "min_core_version": "0.1.0",
             "environment": [],
