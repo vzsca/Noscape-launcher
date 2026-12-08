@@ -282,7 +282,7 @@ async fn update_bot(
     if let Err(error) = state.store.record_deployment(write).await {
         tracing::error!(error = %error, bot_id = %bot_id, "Updated deployment could not be recorded");
         if let Err(recovery_error) = state.docker.recover_failed_update(
-            &updated.container_id, &current.container_id, &bot_id,
+            &updated.container_id, &current.container_id, &bot_id, current.status == "running",
         ).await {
             tracing::error!(error = %recovery_error, bot_id = %bot_id, "Update recovery failed");
         }
