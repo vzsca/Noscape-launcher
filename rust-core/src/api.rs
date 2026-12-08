@@ -498,10 +498,10 @@ async fn rollback_bot(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not installed: {bot_id}")))?;
     let previous = state.store.get_previous(&bot_id, &current.container_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "No previous deployment is available"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, format!("No rollback available: {bot_id}")))?;
 
     state.docker.rollback_bot(
         &bot_id,
