@@ -22,7 +22,8 @@ def test_all_local_javascript_imports_resolve():
                 target = (STATIC / specifier.removeprefix("/")).resolve()
             else:
                 continue
-            assert target.is_file(), f"{source.relative_to(STATIC)} imports missing {specifier}"
+            exists = target.is_dir() if specifier.endswith("/") else target.is_file()
+            assert exists, f"{source.relative_to(STATIC)} imports missing {specifier}"
 
 
 def test_all_router_page_assets_exist():
