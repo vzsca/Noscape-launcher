@@ -253,9 +253,7 @@ impl DockerRuntime {
         }.await;
 
         if let Err(error) = startup {
-            let _ = self.client.remove_container(&created.id, Some(RemoveContainerOptions {
-                force: true, v: false, link: false,
-            })).await;
+            self.remove_failed_install_candidate(&created.id).await?;
             return Err(error);
         }
 
@@ -272,6 +270,20 @@ impl DockerRuntime {
     }
 
 
+
+    /// Remove a candidate whose installation did not reach a verified running state.
+    /// If Docker cannot remove it, surface a recovery failure instead of hiding an orphan.
+    async fn remove_failed_install_candidate(
+        &self,
+        container_id: &str,
+    ) -> Result<(), DockerRuntimeError> {
+        self.client.remove_container(container_id, Some(RemoveContainerOptions {
+            force: true,
+            v: false,
+            link: false,
+        })).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+        Ok(())
+    }
 
     /// Read the environment of an owned deployment without exposing it through the API.
     pub async fn deployment_environment(
