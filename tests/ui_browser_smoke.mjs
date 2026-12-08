@@ -37,7 +37,7 @@ try {
 
   const routes = [
     ["/dashboard", "Dashboard"],
-    ["/catalogue", "Catalogue"],
+    ["/catalogue", "Add a bot"],
     ["/containers", "Containers"],
     ["/health", "Health"],
     ["/settings", "Settings"],
