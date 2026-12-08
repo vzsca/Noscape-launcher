@@ -1230,8 +1230,9 @@ mod rollback_recovery_tests {
         assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/start")));
-    
-}    #[tokio::test]
+    }
+
+    #[tokio::test]
     async fn rollback_reports_recovery_failed_when_previous_container_keeps_running() {
         let (result, calls) = run_rollback_failure_case(false, true, true).await;
 
