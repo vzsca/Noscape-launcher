@@ -720,15 +720,15 @@ mod volume_ownership_tests {
     #[test]
     fn accepts_only_volumes_owned_by_the_requested_bot() {
         let owned = serde_json::json!({"Labels": {
-            MANAGED_LABEL: "true",
-            BOT_ID_LABEL: "bot-a"
+            "io.noscape.managed": "true",
+            "io.noscape.bot-id": "bot-a"
         }});
         let foreign = serde_json::json!({"Labels": {
-            MANAGED_LABEL: "true",
-            BOT_ID_LABEL: "bot-b"
+            "io.noscape.managed": "true",
+            "io.noscape.bot-id": "bot-b"
         }});
         let unmanaged = serde_json::json!({"Labels": {
-            BOT_ID_LABEL: "bot-a"
+            "io.noscape.bot-id": "bot-a"
         }});
         assert!(validate_volume_owner(&owned, "bot-a").is_ok());
         assert!(matches!(
