@@ -282,8 +282,8 @@ def main():
 
             print(
                 "Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, "
-                "stop/start/restart, version update, rollback, SQLite persistence across "
-                "Core restart and deployment history."
+                "stop/start/restart, SQLite-write failure recovery, version update, rollback, "
+                "persistence across Core restart and deployment history."
             )
         finally:
             stop_process(process)
