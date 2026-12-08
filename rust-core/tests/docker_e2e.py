@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -177,6 +178,46 @@ def main():
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200 and len(history) == 1
             assert history[0]["action"] == "install"
+
+            # Inject a SQLite history-write failure. The update must fail
+            # cleanly, remove its candidate and bring the old container back.
+            with sqlite3.connect(state_db) as connection:
+                connection.execute(
+                    """
+                    CREATE TRIGGER reject_update_history
+                    BEFORE INSERT ON deployment_history
+                    WHEN NEW.action = 'update'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'injected update history failure');
+                    END
+                    """
+                )
+
+            status, failed_update = request(
+                base, f"/api/v1/bots/{BOT_ID}/update", "POST",
+                {"version": UPDATE_VERSION, "environment": {}},
+            )
+            assert status == 503, failed_update
+
+            status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
+            assert status == 200
+            assert deployment["container_id"] == container_id
+            assert deployment["version"] == INITIAL_VERSION
+            assert deployment["status"] == "running"
+
+            status, containers = request(base, "/api/v1/containers")
+            assert status == 200
+            assert sum(item["id"] == container_id[:12] for item in containers) == 1
+            assert not any(
+                item["name"].startswith(f"noscape-{BOT_ID}-{UPDATE_VERSION}-")
+                for item in containers
+            )
+
+            status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
+            assert status == 200 and [item["action"] for item in history] == ["install"]
+
+            with sqlite3.connect(state_db) as connection:
+                connection.execute("DROP TRIGGER reject_update_history")
 
             # Exercise the actual release lookup, image replacement and rollback
             # against two tags in the disposable local registry.
