@@ -1,3 +1,5 @@
+#![allow(deprecated)]
+
 use bollard::{
     container::{InspectContainerOptions, ListContainersOptions, LogsOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
     errors::Error,
