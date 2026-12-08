@@ -153,7 +153,7 @@ mod tests {
         thread,
     };
 
-    fn mock_github_api(status: &str, body: &'static str) -> (String, thread::JoinHandle<String>) {
+    fn mock_github_api(status: &'static str, body: &'static str) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock GitHub API");
         let address = listener.local_addr().expect("mock address");
         let handle = thread::spawn(move || {
