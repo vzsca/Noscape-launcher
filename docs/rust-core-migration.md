@@ -20,7 +20,7 @@ The UI is already a small local static server and the frontend is plain HTML/CSS
 
 ## Current implementation
 
-The Rust branch currently serves these compatible routes:
+The Rust branch currently serves these compatible routes. Release-page URLs returned by GitHub are retained only when they are canonical HTTPS links to the configured repository and exact release tag; userinfo, alternate hosts, ports, queries and fragments are rejected, matching the Python Core:
 
 - `GET /api/v1/health`
 - `GET /api/v1/bots`
