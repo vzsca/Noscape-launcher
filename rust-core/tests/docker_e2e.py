@@ -239,6 +239,40 @@ def main():
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200 and [item["action"] for item in history] == ["update", "install"]
 
+            # A failed history write after Docker switched deployments must
+            # restore the previously active (newer) container and keep SQLite aligned.
+            with sqlite3.connect(state_db) as connection:
+                connection.execute(
+                    """
+                    CREATE TRIGGER reject_rollback_history
+                    BEFORE INSERT ON deployment_history
+                    WHEN NEW.action = 'rollback'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'injected rollback history failure');
+                    END
+                    """
+                )
+
+            status, failed_rollback = request(
+                base, f"/api/v1/bots/{BOT_ID}/rollback", "POST"
+            )
+            assert status == 503, failed_rollback
+
+            status, deployment = request(base, f"/api/v1/bots/{BOT_ID}/deployment")
+            assert status == 200
+            assert deployment["container_id"] == updated_container_id
+            assert deployment["version"] == UPDATE_VERSION
+            assert deployment["status"] == "running"
+
+            status, containers = request(base, "/api/v1/containers")
+            assert status == 200
+            states = {item["id"]: item["state"] for item in containers}
+            assert states[updated_container_id[:12]] == "running", states
+            assert states[container_id[:12]] != "running", states
+
+            with sqlite3.connect(state_db) as connection:
+                connection.execute("DROP TRIGGER reject_rollback_history")
+
             status, rolled_back = request(
                 base, f"/api/v1/bots/{BOT_ID}/rollback", "POST"
             )
