@@ -21,6 +21,13 @@ pub const BOT_ID_LABEL: &str = "io.noscape.bot-id";
 pub const BOT_VERSION_LABEL: &str = "io.noscape.bot-version";
 pub const IMAGE_DIGEST_LABEL: &str = "io.noscape.image-digest";
 
+#[derive(Clone, Copy)]
+pub struct DeploymentIdentity<'a> {
+    pub container_id: &'a str,
+    pub version: &'a str,
+    pub image_digest: &'a str,
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstalledBot {
     pub bot_id: String,
@@ -302,7 +309,10 @@ impl DockerRuntime {
             let name = mount.get("Name")?.as_str()?.to_owned();
             Some((name, mount))
         }).collect();
-        if actual.len() != expected.len() || expected.keys().any(|name| !actual.contains_key(name)) {
+        if mounts.len() != expected.len()
+            || actual.len() != expected.len()
+            || expected.keys().any(|name| !actual.contains_key(name))
+        {
             return Err(DockerRuntimeError::VolumeOwnership);
         }
 
@@ -447,18 +457,16 @@ impl DockerRuntime {
     pub async fn rollback_bot(
         &self,
         bot_id: &str,
-        current_id: &str,
-        current_version: &str,
-        current_digest: &str,
-        previous_id: &str,
-        previous_version: &str,
-        previous_digest: &str,
+        current_deployment: DeploymentIdentity<'_>,
+        previous_deployment: DeploymentIdentity<'_>,
     ) -> Result<(), DockerRuntimeError> {
+        let current_id = current_deployment.container_id;
+        let previous_id = previous_deployment.container_id;
         let current = self.inspect_managed(current_id).await?;
         let previous = self.inspect_managed(previous_id).await?;
         for (container, version, digest) in [
-            (&current, current_version, current_digest),
-            (&previous, previous_version, previous_digest),
+            (&current, current_deployment.version, current_deployment.image_digest),
+            (&previous, previous_deployment.version, previous_deployment.image_digest),
         ] {
             let labels = container.config.as_ref().and_then(|config| config.labels.as_ref());
             if !labels.is_some_and(|labels| {
