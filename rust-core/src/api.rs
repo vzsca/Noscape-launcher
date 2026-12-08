@@ -431,7 +431,7 @@ async fn update_bot(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not installed: {bot_id}")))?;
 
     let repository = manifest.release_repository.as_deref().ok_or_else(|| {
         ApiError::new(StatusCode::CONFLICT, "No release_repository configured for this bot")
