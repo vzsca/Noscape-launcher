@@ -189,6 +189,13 @@ def create_app(
                 content={"detail": "Provide at least one configuration value to change"},
             )
         manifest = registry(request).get(bot_id)
+        deployment = request.app.state.state_store_factory().get_current(bot_id)
+        if deployment is not None:
+            # Configuration changes must recreate the currently deployed release,
+            # not silently downgrade to the version in the static manifest.
+            manifest = manifest.model_copy(
+                update={"version": deployment["version"], "image": deployment["image"]}
+            )
         result = deployment_service(request).update(manifest, payload.environment)
         return BotInstallResponse(**result)
 
