@@ -22,7 +22,7 @@ pub enum ReleaseError {
 fn parse_release_version(tag: &str) -> Option<Version> {
     static TAG_PATTERN: OnceLock<Regex> = OnceLock::new();
     let pattern = TAG_PATTERN.get_or_init(|| {
-        Regex::new(r"^v?(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-([0-9A-Za-z.-]+))?$")
+        Regex::new(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
             .expect("constant release tag regex")
     });
     if !pattern.is_match(tag) {
