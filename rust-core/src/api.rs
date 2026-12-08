@@ -347,7 +347,8 @@ impl ApiError {
             | DockerRuntimeError::Unhealthy
             | DockerRuntimeError::HealthcheckTimeout
             | DockerRuntimeError::ContainerNotRunning
-            | DockerRuntimeError::InvalidHealthStatus =>
+            | DockerRuntimeError::InvalidHealthStatus
+            | DockerRuntimeError::VolumeOwnership =>
                 Self::new(StatusCode::BAD_GATEWAY, "Bot image failed deployment validation"),
         }
     }
