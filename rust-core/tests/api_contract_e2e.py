@@ -191,7 +191,7 @@ def main() -> None:
                     "logs invalid integer", "GET",
                     "/api/v1/containers/does-not-exist/logs?tail=invalid", None, 422,
                 ),
-            ]]
+            ]
 
             mismatches = []
             for name, method, path, payload, expected in cases:
