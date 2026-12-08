@@ -156,6 +156,38 @@ def main():
             status, catalogue = request(base, "/api/v1/bots")
             assert status == 200 and [bot["bot_id"] for bot in catalogue] == [BOT_ID]
 
+            # A failed SQLite history write after Docker creates and starts the
+            # candidate must remove that container and leave no recorded deployment.
+            with sqlite3.connect(state_db) as connection:
+                connection.execute(
+                    """
+                    CREATE TRIGGER reject_install_history
+                    BEFORE INSERT ON deployment_history
+                    WHEN NEW.action = 'install'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'injected install history failure');
+                    END
+                    """
+                )
+
+            status, failed_install = request(
+                base, f"/api/v1/bots/{BOT_ID}/install", "POST", {"environment": {}}
+            )
+            assert status == 503, failed_install
+
+            status, missing_deployment = request(
+                base, f"/api/v1/bots/{BOT_ID}/deployment"
+            )
+            assert status == 404, missing_deployment
+            status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
+            assert status == 200 and history == [], history
+            status, containers = request(base, "/api/v1/containers")
+            assert status == 200
+            assert not any(item["name"].startswith(f"noscape-{BOT_ID}") for item in containers)
+
+            with sqlite3.connect(state_db) as connection:
+                connection.execute("DROP TRIGGER reject_install_history")
+
             status, installed = request(
                 base, f"/api/v1/bots/{BOT_ID}/install", "POST", {"environment": {}}
             )
