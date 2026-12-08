@@ -627,9 +627,22 @@ impl ApiError {
 
     fn from_release(error: ReleaseError) -> Self {
         match error {
-            ReleaseError::InvalidRepository => Self::new(StatusCode::BAD_REQUEST, "Invalid release repository"),
-            ReleaseError::RepositoryNotFound => Self::new(StatusCode::BAD_GATEWAY, "GitHub release repository is unavailable"),
-            ReleaseError::Request(_) | ReleaseError::InvalidResponse | ReleaseError::InvalidApiBase =>
+            ReleaseError::InvalidRepository => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "Release repository must be in the vzsca namespace",
+            ),
+            ReleaseError::RepositoryNotFound(repository) => Self::new(
+                StatusCode::BAD_GATEWAY,
+                format!("GitHub release repository is unavailable: {repository}"),
+            ),
+            ReleaseError::Request(error) => {
+                let detail = error.status().map_or_else(
+                    || "Unable to retrieve GitHub Releases".to_owned(),
+                    |status| format!("GitHub Releases request failed with HTTP {}", status.as_u16()),
+                );
+                Self::new(StatusCode::BAD_GATEWAY, detail)
+            }
+            ReleaseError::InvalidResponse | ReleaseError::InvalidApiBase =>
                 Self::new(StatusCode::BAD_GATEWAY, "Unable to retrieve GitHub Releases"),
         }
     }
