@@ -495,6 +495,13 @@ impl DockerRuntime {
                 self.client
                     .start_container(previous_id, None::<StartContainerOptions<String>>)
                     .await?;
+                let restored = self.inspect_managed(previous_id).await?;
+                if !restored.state.as_ref()
+                    .and_then(|state| state.status.as_ref())
+                    .is_some_and(|status| status.to_string() == "running")
+                {
+                    return Err(DockerRuntimeError::ContainerNotRunning);
+                }
             }
             Ok::<(), DockerRuntimeError>(())
         }.await;
@@ -811,6 +818,7 @@ mod recovery_tests {
         calls: Arc<Mutex<Vec<String>>>,
         fail_candidate_removal: bool,
         invalidate_previous_owner: bool,
+        previous_start_noop: bool,
     }
 
     async fn docker_api(
@@ -858,7 +866,7 @@ mod recovery_tests {
                         "io.noscape.managed": "true",
                         "io.noscape.bot-id": bot_id
                     }},
-                    "State": {"Status": "exited"}
+                    "State": {"Status": if state.previous_start_noop { "exited" } else { "running" }}
                 }),
             );
         }
@@ -887,12 +895,14 @@ mod recovery_tests {
     async fn run_recovery_case(
         fail_candidate_removal: bool,
         invalidate_previous_owner: bool,
+        previous_start_noop: bool,
     ) -> (Result<(), DockerRuntimeError>, Vec<String>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let state = MockDockerState {
             calls: calls.clone(),
             fail_candidate_removal,
             invalidate_previous_owner,
+            previous_start_noop,
         };
         let app = Router::new().fallback(any(docker_api)).with_state(state);
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock Docker API");
@@ -1036,7 +1046,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn candidate_cleanup_failure_does_not_skip_previous_container_restore() {
-        let (result, calls) = run_recovery_case(true, false).await;
+        let (result, calls) = run_recovery_case(true, false, false).await;
 
         assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
         assert!(calls.iter().any(|call| call.starts_with("DELETE ") && call.contains("/containers/candidate")));
@@ -1046,12 +1056,21 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn previous_restore_failure_is_reported_after_candidate_cleanup() {
-        let (result, calls) = run_recovery_case(false, true).await;
+        let (result, calls) = run_recovery_case(false, true, false).await;
 
         assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
         assert!(calls.iter().any(|call| call.starts_with("DELETE ") && call.contains("/containers/candidate")));
         assert!(calls.iter().any(|call| call.starts_with("GET ") && call.contains("/containers/previous/json")));
         assert!(!calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
+    }
+
+    #[tokio::test]
+    async fn previous_restore_must_be_running_after_successful_start_request() {
+        let (result, calls) = run_recovery_case(false, false, true).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
+        assert!(calls.iter().filter(|call| call.starts_with("GET ") && call.contains("/containers/previous/json")).count() >= 2);
     }
 }
 
