@@ -159,7 +159,10 @@ def main():
             assert status == 200
             assert sum(item["id"] == container_id[:12] for item in containers) == 1
 
-            print("Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, stop/start/restart, SQLite persistence across Core process restart and history.")
+            print(
+                "Rust Core Docker E2E passed: install, healthcheck, managed listing, logs, "
+                "stop/start/restart, SQLite persistence across Core process restart and history."
+            )
         finally:
             process.terminate()
             try:
@@ -168,8 +171,16 @@ def main():
                 process.kill()
                 process.wait(timeout=5)
             if container_id:
-                subprocess.run(["docker", "rm", "-f", container_id], check=False, capture_output=True)
-            subprocess.run(["docker", "volume", "rm", "-f", volume_name], check=False, capture_output=True)
+                subprocess.run(
+                    ["docker", "rm", "-f", container_id],
+                    check=False,
+                    capture_output=True,
+                )
+            subprocess.run(
+                ["docker", "volume", "rm", "-f", volume_name],
+                check=False,
+                capture_output=True,
+            )
             if process.stdout:
                 output = process.stdout.read()
                 if process.returncode not in (0, -15):
