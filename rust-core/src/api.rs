@@ -456,13 +456,18 @@ async fn update_bot_configuration(
         ));
     }
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
-    let manifest = load_manifests(&state.manifest_dir)?
+    let mut manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
+
+    // Configuration changes recreate the active release; never fall back to
+    // the older version and image declared in the static manifest.
+    manifest.version = current.version.clone();
+    manifest.image = current.image.clone();
 
     update_deployment_locked(
         &state,
