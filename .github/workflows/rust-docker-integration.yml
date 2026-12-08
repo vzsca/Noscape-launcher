@@ -9,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   rust-docker-e2e:
@@ -31,23 +30,33 @@ jobs:
         working-directory: rust-core
         run: cargo build --release
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare disposable local registry
+        run: |
+          docker pull registry:2
+          docker pull python:3.12-alpine
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("/etc/docker/daemon.json")
+          config = json.loads(path.read_text()) if path.exists() else {}
+          registries = config.setdefault("insecure-registries", [])
+          if "ghcr.io" not in registries:
+              registries.append("ghcr.io")
+          path.write_text(json.dumps(config))
+          PY
+          sudo systemctl restart docker
+          echo "127.0.0.1 ghcr.io" | sudo tee -a /etc/hosts
+          docker run -d --name noscape-e2e-registry --network host \
+            -e REGISTRY_HTTP_ADDR=0.0.0.0:80 registry:2
 
-      - name: Build and publish disposable E2E image
-        uses: docker/build-push-action@v6
-        with:
-          context: rust-core/tests/fixtures
-          file: rust-core/tests/fixtures/e2e-bot.Dockerfile
-          push: true
-          tags: ghcr.io/vzsca/noscape-rust-e2e:0.1.${{ github.run_number }}
-
-      - name: Pull test image
-        run: docker pull ghcr.io/vzsca/noscape-rust-e2e:0.1.${{ github.run_number }}
+      - name: Build and publish disposable test image to local registry
+        run: |
+          IMAGE="ghcr.io/vzsca/noscape-rust-e2e:0.1.${{ github.run_number }}"
+          docker build \
+            -f rust-core/tests/fixtures/e2e-bot.Dockerfile \
+            -t "$IMAGE" rust-core/tests/fixtures
+          docker push "$IMAGE"
+          docker pull "$IMAGE"
 
       - name: Run real Docker lifecycle tests against Rust Core
         env:
