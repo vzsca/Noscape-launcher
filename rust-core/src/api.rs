@@ -308,6 +308,8 @@ impl ApiError {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "A required bot setting is missing"),
             DeploymentError::OperationInProgress =>
                 Self::new(StatusCode::CONFLICT, "Another operation is already running for this bot"),
+            DeploymentError::VolumeContractChanged =>
+                Self::new(StatusCode::CONFLICT, "Persistent volume definitions changed; automatic update is blocked"),
         }
     }
 
