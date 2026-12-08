@@ -164,6 +164,7 @@ async fn container_logs(
     state.docker.logs(&container_id, tail).await.map(Json).map_err(ApiError::from_docker)
 }
 
+#[derive(Debug)]
 struct ApiError {
     status: StatusCode,
     detail: String,
