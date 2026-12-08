@@ -46,8 +46,8 @@ pub enum DockerRuntimeError {
     Unavailable(Error),
     #[error("Docker operation failed: {0}")]
     Operation(#[from] Error),
-    #[error("Container was not found")]
-    NotFound,
+    #[error("Container was not found: {0}")]
+    NotFound(String),
     #[error("Container is not managed by Noscape")]
     NotManaged,
     #[error("Unsupported container action")]
@@ -656,7 +656,7 @@ impl DockerRuntime {
         let inspected = match self.client.inspect_container(container_id, None::<InspectContainerOptions>).await {
             Ok(value) => value,
             Err(Error::DockerResponseServerError { status_code: 404, .. }) => {
-                return Err(DockerRuntimeError::NotFound);
+                return Err(DockerRuntimeError::NotFound(container_id.to_owned()));
             }
             Err(error) => return Err(DockerRuntimeError::Unavailable(error)),
         };
@@ -692,7 +692,7 @@ impl DockerRuntime {
             match error {
                 DockerRuntimeError::Unavailable(error)
                 | DockerRuntimeError::Operation(error) => DockerRuntimeError::Operation(error),
-                DockerRuntimeError::NotFound => DockerRuntimeError::Operation(
+                DockerRuntimeError::NotFound(_) => DockerRuntimeError::Operation(
                     Error::DockerResponseServerError {
                         status_code: 404,
                         message: "Container disappeared after the action".to_owned(),
@@ -1096,7 +1096,7 @@ mod recovery_tests {
     #[tokio::test]
     async fn inspect_distinguishes_missing_container_from_daemon_failure() {
         let missing = run_docker_error_request(StatusCode::NOT_FOUND, true).await;
-        assert!(matches!(missing, Err(DockerRuntimeError::NotFound)));
+        assert!(matches!(missing, Err(DockerRuntimeError::NotFound(id)) if id == "container"));
 
         let unavailable = run_docker_error_request(StatusCode::INTERNAL_SERVER_ERROR, true).await;
         assert!(matches!(unavailable, Err(DockerRuntimeError::Unavailable(_))));
