@@ -430,14 +430,20 @@ impl DockerRuntime {
         }.await;
 
         if let Err(error) = operation {
-            let _ = self.client.remove_container(&candidate.id, Some(RemoveContainerOptions {
-                force: true, v: false, link: false,
-            })).await;
-            if old_was_running {
-                if let Err(restore_error) = self.client.start_container(current_container_id, None::<StartContainerOptions<String>>).await {
-                    tracing::error!(error = %restore_error, bot_id = %manifest.bot_id, "Failed to restore previous deployment after update failure");
-                    return Err(DockerRuntimeError::RecoveryFailed);
-                }
+            // Reuse the independently-tested recovery path: candidate cleanup and
+            // previous-container restoration must both be attempted, even if one fails.
+            if let Err(recovery_error) = self.recover_failed_update(
+                &candidate.id,
+                current_container_id,
+                &manifest.bot_id,
+                old_was_running,
+            ).await {
+                tracing::error!(
+                    error = %recovery_error,
+                    bot_id = %manifest.bot_id,
+                    "Failed to recover deployment after candidate startup failure"
+                );
+                return Err(DockerRuntimeError::RecoveryFailed);
             }
             return Err(error);
         }
