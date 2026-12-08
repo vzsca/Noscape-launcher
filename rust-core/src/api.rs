@@ -781,6 +781,26 @@ mod tests {
     }
 
     #[test]
+    fn docker_errors_preserve_availability_vs_operation_status_contract() {
+        let unavailable = super::ApiError::from_docker(
+            crate::docker::DockerRuntimeError::Unavailable(
+                bollard::errors::Error::RequestTimeoutError,
+            ),
+        );
+        assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let operation_failed = super::ApiError::from_docker(
+            crate::docker::DockerRuntimeError::Operation(
+                bollard::errors::Error::DockerResponseServerError {
+                    status_code: 500,
+                    message: "injected daemon failure".to_owned(),
+                },
+            ),
+        );
+        assert_eq!(operation_failed.status, StatusCode::BAD_GATEWAY);
+    }
+
+    #[test]
     fn install_response_matches_the_python_api_contract() {
         let response = super::BotInstallResponse::from(crate::docker::InstalledBot {
             bot_id: "sample-bot".to_owned(),
