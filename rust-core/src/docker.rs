@@ -1030,3 +1030,169 @@ mod recovery_tests {
         assert!(!calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
     }
 }
+
+
+#[cfg(test)]
+mod rollback_recovery_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::State,
+        http::{Request, Response, StatusCode},
+        routing::any,
+        Router,
+    };
+    use bollard::API_DEFAULT_VERSION;
+    use std::{net::SocketAddr, sync::Arc};
+    use tokio::{net::TcpListener, sync::Mutex};
+
+    #[derive(Clone)]
+    struct MockRollbackState {
+        calls: Arc<Mutex<Vec<String>>>,
+        fail_current_restore: bool,
+    }
+
+    async fn rollback_api(
+        State(state): State<MockRollbackState>,
+        request: Request<Body>,
+    ) -> Response<Body> {
+        let method = request.method().to_string();
+        let path = request.uri().path().to_owned();
+        state.calls.lock().await.push(format!("{method} {path}"));
+
+        if method == "GET" && path.ends_with("/containers/current/json") {
+            return rollback_json(StatusCode::OK, serde_json::json!({
+                "Id": "current",
+                "Config": {"Labels": {
+                    "io.noscape.managed": "true",
+                    "io.noscape.bot-id": "bot",
+                    "io.noscape.bot-version": "2.0.0",
+                    "io.noscape.image-digest": "sha256:new"
+                }},
+                "State": {"Status": "running"}
+            }));
+        }
+
+        if method == "GET" && path.ends_with("/containers/previous/json") {
+            return rollback_json(StatusCode::OK, serde_json::json!({
+                "Id": "previous",
+                "Config": {"Labels": {
+                    "io.noscape.managed": "true",
+                    "io.noscape.bot-id": "bot",
+                    "io.noscape.bot-version": "1.0.0",
+                    "io.noscape.image-digest": "sha256:old"
+                }},
+                "State": {"Status": "exited"}
+            }));
+        }
+
+        if method == "POST" && path.ends_with("/containers/current/stop") {
+            return rollback_empty(StatusCode::NO_CONTENT);
+        }
+
+        if method == "POST" && path.ends_with("/containers/previous/start") {
+            return rollback_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"message": "injected previous deployment start failure"}),
+            );
+        }
+
+        if method == "POST" && path.ends_with("/containers/previous/stop") {
+            return rollback_empty(StatusCode::NO_CONTENT);
+        }
+
+        if method == "POST" && path.ends_with("/containers/current/start") {
+            if state.fail_current_restore {
+                return rollback_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({"message": "injected current deployment restore failure"}),
+                );
+            }
+            return rollback_empty(StatusCode::NO_CONTENT);
+        }
+
+        rollback_json(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"message": format!("unexpected Docker API request: {method} {path}")}),
+        )
+    }
+
+    fn rollback_json(status: StatusCode, value: serde_json::Value) -> Response<Body> {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(value.to_string()))
+            .expect("valid mock response")
+    }
+
+    fn rollback_empty(status: StatusCode) -> Response<Body> {
+        Response::builder()
+            .status(status)
+            .body(Body::empty())
+            .expect("valid mock response")
+    }
+
+    async fn run_rollback_failure_case(
+        fail_current_restore: bool,
+    ) -> (Result<(), DockerRuntimeError>, Vec<String>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .fallback(any(rollback_api))
+            .with_state(MockRollbackState {
+                calls: calls.clone(),
+                fail_current_restore,
+            });
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Docker API");
+        let address: SocketAddr = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock Docker API server");
+        });
+
+        let client = Docker::connect_with_http(
+            &format!("http://{address}"),
+            4,
+            API_DEFAULT_VERSION,
+        )
+        .expect("connect Bollard to mock Docker API");
+        let runtime = DockerRuntime { client };
+        let result = runtime.rollback_bot(
+            "bot",
+            DeploymentIdentity {
+                container_id: "current",
+                version: "2.0.0",
+                image_digest: "sha256:new",
+            },
+            DeploymentIdentity {
+                container_id: "previous",
+                version: "1.0.0",
+                image_digest: "sha256:old",
+            },
+        ).await;
+
+        server.abort();
+        let recorded = calls.lock().await.clone();
+        (result, recorded)
+    }
+
+    #[tokio::test]
+    async fn rollback_start_failure_restores_current_deployment() {
+        let (result, calls) = run_rollback_failure_case(false).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::Operation(_))));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/stop")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/stop")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/start")));
+    }
+
+    #[tokio::test]
+    async fn rollback_reports_recovery_failed_when_current_restore_also_fails() {
+        let (result, calls) = run_rollback_failure_case(true).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/start")));
+    }
+}
