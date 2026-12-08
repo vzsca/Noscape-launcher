@@ -1,5 +1,6 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
+    store::{DeploymentHistoryEntry, DeploymentStore, StoreError},
     manifest::BotManifest,
 };
 use axum::{
@@ -22,6 +23,7 @@ use std::{
 pub struct AppState {
     pub docker: Arc<DockerRuntime>,
     pub manifest_dir: PathBuf,
+    pub store: Arc<DeploymentStore>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -29,6 +31,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/bots", get(list_bots))
         .route("/api/v1/bots/{bot_id}", get(get_bot))
+        .route("/api/v1/bots/{bot_id}/deployment", get(get_bot_deployment))
+        .route("/api/v1/bots/{bot_id}/history", get(get_bot_history))
         .route("/api/v1/containers", get(list_containers))
         .route("/api/v1/containers/{container_id}/start", post(start_container))
         .route("/api/v1/containers/{container_id}/stop", post(stop_container))
@@ -112,6 +116,43 @@ async fn get_bot(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))
 }
 
+async fn get_bot_deployment(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<crate::store::DeploymentRecord>, ApiError> {
+    load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    state.store.get_current(&bot_id).await
+        .map_err(ApiError::from_store)?
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    limit: Option<u32>,
+}
+
+async fn get_bot_history(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<Vec<DeploymentHistoryEntry>>, ApiError> {
+    load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let limit = query.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "limit must be between 1 and 100"));
+    }
+    state.store.list_history(&bot_id, limit).await
+        .map(Json)
+        .map_err(ApiError::from_store)
+}
+
 async fn list_containers(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ContainerSummary>>, ApiError> {
@@ -173,6 +214,11 @@ struct ApiError {
 impl ApiError {
     fn new(status: StatusCode, detail: impl Into<String>) -> Self {
         Self { status, detail: detail.into() }
+    }
+
+    fn from_store(error: StoreError) -> Self {
+        tracing::error!(error = %error, "SQLite deployment read failed");
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "Deployment state is unavailable")
     }
 
     fn from_docker(error: DockerRuntimeError) -> Self {
