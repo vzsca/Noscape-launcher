@@ -1,0 +1,200 @@
+use crate::{
+    docker::{ContainerAction, ContainerLogs, ContainerSummary, DockerRuntime, DockerRuntimeError},
+    manifest::BotManifest,
+};
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    fs,
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub docker: Arc<DockerRuntime>,
+    pub manifest_dir: PathBuf,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/bots", get(list_bots))
+        .route("/api/v1/bots/{bot_id}", get(get_bot))
+        .route("/api/v1/containers", get(list_containers))
+        .route("/api/v1/containers/{container_id}/start", post(start_container))
+        .route("/api/v1/containers/{container_id}/stop", post(stop_container))
+        .route("/api/v1/containers/{container_id}/restart", post(restart_container))
+        .route("/api/v1/containers/{container_id}/logs", get(container_logs))
+        .with_state(state)
+}
+
+#[derive(serde::Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    docker: &'static str,
+}
+
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let available = state.docker.ping().await;
+    Json(HealthResponse {
+        status: if available { "ok" } else { "degraded" },
+        version: env!("CARGO_PKG_VERSION"),
+        docker: if available { "available" } else { "unavailable" },
+    })
+}
+
+fn load_manifests(directory: &PathBuf) -> Result<Vec<BotManifest>, ApiError> {
+    let entries = fs::read_dir(directory).map_err(|_| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Bot manifest catalogue is unavailable")
+    })?;
+    let mut manifests = Vec::new();
+    let mut bot_ids = HashSet::new();
+
+    for entry in entries {
+        let entry = entry.map_err(|_| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Unable to read bot manifest catalogue")
+        })?;
+        let file_type = entry.file_type().map_err(|_| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Unable to inspect bot manifest")
+        })?;
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        if entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+
+        let bytes = fs::read(entry.path()).map_err(|_| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Unable to read bot manifest")
+        })?;
+        let manifest: BotManifest = serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "A bot manifest contains invalid data")
+        })?;
+        manifest.validate().map_err(|_| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "A bot manifest failed validation")
+        })?;
+        if !bot_ids.insert(manifest.bot_id.clone()) {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Duplicate bot ID in manifest catalogue",
+            ));
+        }
+        manifests.push(manifest);
+    }
+
+    manifests.sort_by(|left, right| left.bot_id.cmp(&right.bot_id));
+    Ok(manifests)
+}
+
+async fn list_bots(State(state): State<AppState>) -> Result<Json<Vec<BotManifest>>, ApiError> {
+    Ok(Json(load_manifests(&state.manifest_dir)?))
+}
+
+async fn get_bot(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+) -> Result<Json<BotManifest>, ApiError> {
+    let manifests = load_manifests(&state.manifest_dir)?;
+    manifests
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))
+}
+
+async fn list_containers(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ContainerSummary>>, ApiError> {
+    state
+        .docker
+        .list_managed()
+        .await
+        .map(Json)
+        .map_err(ApiError::from_docker)
+}
+
+async fn start_container(
+    State(state): State<AppState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<ContainerAction>, ApiError> {
+    state.docker.act(&container_id, "start").await.map(Json).map_err(ApiError::from_docker)
+}
+
+async fn stop_container(
+    State(state): State<AppState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<ContainerAction>, ApiError> {
+    state.docker.act(&container_id, "stop").await.map(Json).map_err(ApiError::from_docker)
+}
+
+async fn restart_container(
+    State(state): State<AppState>,
+    Path(container_id): Path<String>,
+) -> Result<Json<ContainerAction>, ApiError> {
+    state.docker.act(&container_id, "restart").await.map(Json).map_err(ApiError::from_docker)
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    tail: Option<u64>,
+}
+
+async fn container_logs(
+    State(state): State<AppState>,
+    Path(container_id): Path<String>,
+    Query(query): Query<LogsQuery>,
+) -> Result<Json<ContainerLogs>, ApiError> {
+    let tail = query.tail.unwrap_or(200);
+    if !(1..=1000).contains(&tail) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "tail must be between 1 and 1000",
+        ));
+    }
+    state.docker.logs(&container_id, tail).await.map(Json).map_err(ApiError::from_docker)
+}
+
+struct ApiError {
+    status: StatusCode,
+    detail: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, detail: impl Into<String>) -> Self {
+        Self { status, detail: detail.into() }
+    }
+
+    fn from_docker(error: DockerRuntimeError) -> Self {
+        match error {
+            DockerRuntimeError::NotFound => Self::new(StatusCode::NOT_FOUND, "Container not found"),
+            DockerRuntimeError::NotManaged => Self::new(
+                StatusCode::FORBIDDEN,
+                "Container is not managed by Noscape",
+            ),
+            DockerRuntimeError::UnsupportedAction => Self::new(
+                StatusCode::BAD_REQUEST,
+                "Unsupported container action",
+            ),
+            DockerRuntimeError::Connection(_) => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "Docker operation failed",
+            ),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "detail": self.detail }))).into_response()
+    }
+}
