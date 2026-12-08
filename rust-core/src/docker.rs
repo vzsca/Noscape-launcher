@@ -822,6 +822,77 @@ mod recovery_tests {
         (result, recorded)
     }
 
+    async fn operation_failure_api(request: Request<Body>) -> Response<Body> {
+        let method = request.method().to_string();
+        let path = request.uri().path().to_owned();
+
+        if method == "GET" && path.ends_with("/containers/managed/json") {
+            return json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "Id": "managed",
+                    "Name": "/noscape-managed",
+                    "Config": {"Labels": {
+                        "io.noscape.managed": "true",
+                        "io.noscape.bot-id": "bot"
+                    }},
+                    "State": {"Status": "running"}
+                }),
+            );
+        }
+
+        if (method == "POST" && path.ends_with("/containers/managed/start"))
+            || (method == "GET" && path.ends_with("/containers/managed/logs"))
+        {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"message": "injected operation failure"}),
+            );
+        }
+
+        json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"message": format!("unexpected Docker API request: {method} {path}")}),
+        )
+    }
+
+    async fn run_operation_failure_case(logs: bool) -> Result<(), DockerRuntimeError> {
+        let app = Router::new().fallback(any(operation_failure_api));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Docker API");
+        let address = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock Docker API server");
+        });
+        let client = Docker::connect_with_http(
+            &format!("http://{address}"),
+            4,
+            API_DEFAULT_VERSION,
+        )
+        .expect("connect Bollard to mock Docker API");
+        let runtime = DockerRuntime { client };
+        let result = if logs {
+            runtime.logs("managed", 10).await.map(|_| ())
+        } else {
+            runtime.act("managed", "start").await.map(|_| ())
+        };
+        server.abort();
+        result
+    }
+
+    #[tokio::test]
+    async fn container_action_failure_is_an_operation_error() {
+        let result = run_operation_failure_case(false).await;
+        assert!(matches!(result, Err(DockerRuntimeError::Operation(_))));
+    }
+
+    #[tokio::test]
+    async fn container_log_failure_is_an_operation_error() {
+        let result = run_operation_failure_case(true).await;
+        assert!(matches!(result, Err(DockerRuntimeError::Operation(_))));
+    }
+
     async fn run_docker_error_request(
         status: StatusCode,
         inspect: bool,
