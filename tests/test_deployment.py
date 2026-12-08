@@ -58,24 +58,28 @@ class FakeContainers:
         return self.created
 
 
+class FakeVolume:
+    def __init__(self, labels):
+        self.attrs = {"Labels": dict(labels)}
+        self.removed = False
+
+    def remove(self, force=False):
+        self.removed = True
+
+
 class FakeVolumes:
     def __init__(self):
         self.created = []
+        self.items = {}
 
     def create(self, **kwargs):
         self.created.append(kwargs)
-        return type(
-            "FakeVolume",
-            (),
-            {
-                "attrs": {
-                    "Labels": {
-                        "io.noscape.managed": "true",
-                        "io.noscape.bot-id": kwargs["labels"]["io.noscape.bot-id"],
-                    }
-                }
-            },
-        )()
+        volume = FakeVolume(kwargs["labels"])
+        self.items[kwargs["name"]] = volume
+        return volume
+
+    def get(self, name):
+        return self.items[name]
 
 
 class FakeImages:
@@ -171,6 +175,7 @@ def test_install_does_not_leave_a_failed_container_running():
             make_manifest(), {"DISCORD_TOKEN": "secret"}
         )
     assert failed.removed
+    assert docker.volumes.items["noscape-sample-bot-data"].removed
 
 
 def test_install_rejects_preexisting_volume_not_owned_by_noscape():
