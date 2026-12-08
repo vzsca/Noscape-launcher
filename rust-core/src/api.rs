@@ -95,6 +95,7 @@ fn load_manifests(directory: &FsPath) -> Result<Vec<BotManifest>, ApiError> {
             continue;
         }
 
+        let file_name = entry.file_name();
         let bytes = fs::read(entry.path()).map_err(|_| {
             ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Unable to read bot manifest")
         })?;
@@ -110,11 +111,12 @@ fn load_manifests(directory: &FsPath) -> Result<Vec<BotManifest>, ApiError> {
                 "Duplicate bot ID in manifest catalogue",
             ));
         }
-        manifests.push(manifest);
+        manifests.push((file_name, manifest));
     }
 
-    manifests.sort_by(|left, right| left.bot_id.cmp(&right.bot_id));
-    Ok(manifests)
+    // Match Python ManifestRegistry.list(), which orders entries by JSON filename.
+    manifests.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(manifests.into_iter().map(|(_, manifest)| manifest).collect())
 }
 
 async fn list_bots(State(state): State<AppState>) -> Result<Json<Vec<BotManifest>>, ApiError> {
