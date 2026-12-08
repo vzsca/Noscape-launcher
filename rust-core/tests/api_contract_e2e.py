@@ -71,6 +71,47 @@ def stop_process(process: subprocess.Popen | None) -> None:
         process.wait(timeout=5)
 
 
+def seed_deployment(database: Path) -> None:
+    """Seed identical current and historical state for full response comparisons."""
+    deployed_at = "2026-01-01T00:00:00+00:00"
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """
+            INSERT INTO deployments (
+                bot_id, container_id, container_name, version, image, image_digest,
+                volume_names_json, status, deployed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                BOT_ID, "contract-current-container", "noscape-contract-current",
+                "1.2.4", f"ghcr.io/vzsca/{BOT_ID}:1.2.4", "sha256:current",
+                "[]", "running", deployed_at,
+            ),
+        )
+        connection.executemany(
+            """
+            INSERT INTO deployment_history (
+                id, bot_id, action, container_id, container_name, version, image,
+                image_digest, volume_names_json, status, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    1, BOT_ID, "install", "contract-previous-container",
+                    "noscape-contract-previous", "1.2.3",
+                    f"ghcr.io/vzsca/{BOT_ID}:1.2.3", "sha256:previous",
+                    "[]", "running", "2025-12-31T23:00:00+00:00",
+                ),
+                (
+                    2, BOT_ID, "update", "contract-current-container",
+                    "noscape-contract-current", "1.2.4",
+                    f"ghcr.io/vzsca/{BOT_ID}:1.2.4", "sha256:current",
+                    "[]", "running", deployed_at,
+                ),
+            ],
+        )
+
+
 def main() -> None:
     python_port = free_port()
     rust_port = free_port()
@@ -273,9 +314,30 @@ def main() -> None:
             if mismatches:
                 raise AssertionError(json.dumps(mismatches, indent=2))
 
+            # Seed matching state after the empty-state 404 case above, then
+            # compare complete current-deployment and non-empty history payloads.
+            seed_deployment(root / "python.db")
+            seed_deployment(root / "rust.db")
+            for name, path in (
+                ("current deployment", f"/api/v1/bots/{BOT_ID}/deployment"),
+                ("non-empty deployment history", f"/api/v1/bots/{BOT_ID}/history"),
+            ):
+                py_status, py_body = request(python_base, path)
+                rs_status, rs_body = request(rust_base, path)
+                if py_status != 200 or rs_status != 200 or py_body != rs_body:
+                    mismatches.append({
+                        "case": name,
+                        "python_status": py_status,
+                        "rust_status": rs_status,
+                        "python_body": py_body,
+                        "rust_body": rs_body,
+                    })
+            if mismatches:
+                raise AssertionError(json.dumps(mismatches, indent=2))
+
             print(
-                f"Python/Rust API contract E2E passed: {len(cases)} shared routes and "
-                "validation/error-status cases."
+                f"Python/Rust API contract E2E passed: {len(cases)} shared routes, "
+                "validation/error payloads, current deployment and non-empty history."
             )
         finally:
             stop_process(python_core)
