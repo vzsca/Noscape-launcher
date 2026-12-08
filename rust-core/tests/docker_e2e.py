@@ -179,6 +179,14 @@ def main():
                 base, f"/api/v1/bots/{BOT_ID}/deployment"
             )
             assert status == 404, missing_deployment
+            volume_after_failed_install = subprocess.run(
+                ["docker", "volume", "inspect", volume_name],
+                check=False, capture_output=True, text=True,
+            )
+            assert volume_after_failed_install.returncode != 0, (
+                "A volume created by the failed install was not cleaned up: "
+                + volume_after_failed_install.stdout + volume_after_failed_install.stderr
+            )
             status, history = request(base, f"/api/v1/bots/{BOT_ID}/history")
             assert status == 200 and history == [], history
             status, containers = request(base, "/api/v1/containers")
@@ -196,6 +204,14 @@ def main():
             assert installed["version"] == INITIAL_VERSION
             assert installed["state"] == "running"
             assert installed["image_digest"].startswith("sha256:")
+            volume_after_successful_install = subprocess.run(
+                ["docker", "volume", "inspect", volume_name],
+                check=False, capture_output=True, text=True,
+            )
+            assert volume_after_successful_install.returncode == 0, (
+                "Successful install did not retain its named volume: "
+                + volume_after_successful_install.stderr
+            )
             assert_restart_policy(container_id)
 
             status, containers = request(base, "/api/v1/containers")
