@@ -434,7 +434,7 @@ async fn update_bot_configuration(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
 
     update_deployment_locked(
         &state,
@@ -456,7 +456,7 @@ async fn rollback_bot(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
     let current = state.store.get_current(&bot_id).await
         .map_err(ApiError::from_store)?
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bot has no deployment"))?;
     let previous = state.store.get_previous(&bot_id, &current.container_id).await
         .map_err(ApiError::from_store)?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "No previous deployment is available"))?;
