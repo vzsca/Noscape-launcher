@@ -243,6 +243,24 @@ impl From<crate::docker::InstalledBot> for BotInstallResponse {
     }
 }
 
+fn validate_core_compatibility(manifest: &BotManifest) -> Result<(), ApiError> {
+    let required = semver::Version::parse(&manifest.min_core_version).map_err(|_| {
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Bot manifest has an invalid minimum Core version")
+    })?;
+    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .expect("Cargo package version must be valid semantic version");
+    if current < required {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "Bot requires Noscape Core {}, but this Core is {}",
+                required, current
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_release_version(version: &str) -> Result<(), ApiError> {
     static RELEASE_VERSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let version_pattern = RELEASE_VERSION.get_or_init(|| {
@@ -294,6 +312,7 @@ async fn install_bot(
     if !manifest.installable {
         return Err(ApiError::new(StatusCode::CONFLICT, "Bot is not installable"));
     }
+    validate_core_compatibility(&manifest)?;
     let environment = validate_environment(&manifest, &request.environment)
         .map_err(ApiError::from_deployment)?;
 
@@ -335,6 +354,7 @@ async fn update_deployment_locked(
     current: DeploymentRecord,
     supplied_environment: HashMap<String, String>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
+    validate_core_compatibility(&target_manifest)?;
     if current.version == target_manifest.version && supplied_environment.is_empty() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -778,6 +798,24 @@ mod tests {
         let invalid_format = super::manifest_for_release(&manifest, "v2", &releases)
             .expect_err("malformed versions must be rejected");
         assert_eq!(invalid_format.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn minimum_core_version_accepts_current_or_older_requirements() {
+        let mut manifest: BotManifest = serde_json::from_str(VALID_MANIFEST).unwrap();
+        manifest.min_core_version = env!("CARGO_PKG_VERSION").to_owned();
+        assert!(super::validate_core_compatibility(&manifest).is_ok());
+        manifest.min_core_version = "0.1.0".to_owned();
+        assert!(super::validate_core_compatibility(&manifest).is_ok());
+    }
+
+    #[test]
+    fn minimum_core_version_rejects_newer_core_requirement() {
+        let mut manifest: BotManifest = serde_json::from_str(VALID_MANIFEST).unwrap();
+        manifest.min_core_version = "99.0.0".to_owned();
+        let error = super::validate_core_compatibility(&manifest).unwrap_err();
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert!(error.detail.contains("requires Noscape Core 99.0.0"));
     }
 
     #[test]
