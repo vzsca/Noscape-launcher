@@ -468,10 +468,12 @@ impl ApiError {
             | DockerRuntimeError::HealthcheckTimeout
             | DockerRuntimeError::ContainerNotRunning
             | DockerRuntimeError::InvalidHealthStatus
-            | DockerRuntimeError::VolumeOwnership
-            | DockerRuntimeError::PreviousDeploymentRunning
-            | DockerRuntimeError::RecoveryFailed =>
+            | DockerRuntimeError::VolumeOwnership =>
                 Self::new(StatusCode::BAD_GATEWAY, "Bot image failed deployment validation"),
+            DockerRuntimeError::PreviousDeploymentRunning =>
+                Self::new(StatusCode::CONFLICT, "Previous deployment is unexpectedly running"),
+            DockerRuntimeError::RecoveryFailed =>
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, "Automatic recovery failed; manual intervention is required"),
         }
     }
 }
