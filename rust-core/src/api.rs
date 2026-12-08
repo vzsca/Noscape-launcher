@@ -526,6 +526,7 @@ async fn rollback_bot(
         image_digest: previous.image_digest.clone(),
         volume_names: previous.volume_names.clone(),
         state: "running".to_owned(),
+        install_operation_id: String::new(),
     };
     let write = DeploymentWrite {
         bot_id: &result.bot_id,
@@ -925,6 +926,7 @@ mod tests {
             image_digest: "sha256:digest".to_owned(),
             volume_names: vec!["noscape-sample-bot-data".to_owned()],
             state: "running".to_owned(),
+            install_operation_id: String::new(),
         });
         let value = serde_json::to_value(response).expect("serialize response");
         let object = value.as_object().expect("response object");
