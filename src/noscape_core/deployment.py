@@ -20,6 +20,7 @@ from noscape_core.manifest import BotManifest
 
 BOT_VERSION_LABEL = "io.noscape.bot-version"
 IMAGE_DIGEST_LABEL = "io.noscape.image-digest"
+INSTALL_TOKEN_LABEL = "io.noscape.install-token"
 
 _operation_locks: dict[str, threading.Lock] = {}
 _operation_locks_guard = threading.Lock()
@@ -88,31 +89,36 @@ class BotDeploymentService:
                 raise BotAlreadyInstalled(manifest.bot_id)
 
             image_id, digest = self._pull_image(manifest)
-            volumes = self._create_volumes(manifest)
-            container = self.client.containers.create(
-                image=image_id,
-                name=f"noscape-{manifest.bot_id}",
-                detach=True,
-                environment=environment,
-                volumes=volumes,
-                labels=self._labels(manifest, digest),
-                **self._security_options(),
-            )
+            volumes, created_volumes = self._create_volumes(manifest)
+            container = None
             try:
+                container = self.client.containers.create(
+                    image=image_id,
+                    name=f"noscape-{manifest.bot_id}",
+                    detach=True,
+                    environment=environment,
+                    volumes=volumes,
+                    labels=self._labels(manifest, digest),
+                    **self._security_options(),
+                )
                 container.start()
                 self._wait_for_healthcheck(container, manifest)
+                self._record_state(
+                    manifest, container, digest, list(volumes), action="install"
+                )
+                return self._result(manifest, container, digest)
             except Exception as exc:
-                container.remove(force=True)
+                if container is not None:
+                    try:
+                        container.remove(force=True)
+                    except Exception:
+                        pass
+                self._cleanup_created_volumes(created_volumes, manifest.bot_id)
                 if isinstance(exc, DockerOperationFailed):
                     raise
                 raise DockerOperationFailed(
-                    "Bot container was created but failed to start"
+                    "Bot installation failed; newly created unused volumes were cleaned up"
                 ) from exc
-
-            self._record_state(
-                manifest, container, digest, list(volumes), action="install"
-            )
-            return self._result(manifest, container, digest)
         except (BotAlreadyInstalled, InvalidBotConfiguration, DockerOperationFailed):
             raise
         except ImageNotFound as exc:
@@ -369,20 +375,57 @@ class BotDeploymentService:
             raise DockerOperationFailed("Pulled image did not expose a verifiable digest")
         return image_id, digest
 
-    def _create_volumes(self, manifest: BotManifest) -> dict[str, dict[str, str | bool]]:
+    def _create_volumes(
+        self, manifest: BotManifest
+    ) -> tuple[dict[str, dict[str, str | bool]], list[str]]:
         volumes: dict[str, dict[str, str | bool]] = {}
-        for volume in manifest.volumes:
-            volume_name = f"noscape-{manifest.bot_id}-{volume.name}"
-            docker_volume = self.client.volumes.create(
-                name=volume_name,
-                labels={MANAGED_LABEL: "true", BOT_ID_LABEL: manifest.bot_id},
-            )
-            self._verify_volume(docker_volume, volume_name, manifest.bot_id)
-            volumes[volume_name] = {
-                "bind": volume.target,
-                "mode": "ro" if volume.read_only else "rw",
-            }
-        return volumes
+        created_volumes: list[str] = []
+        install_token = uuid4().hex
+        try:
+            for volume in manifest.volumes:
+                volume_name = f"noscape-{manifest.bot_id}-{volume.name}"
+                docker_volume = self.client.volumes.create(
+                    name=volume_name,
+                    labels={
+                        MANAGED_LABEL: "true",
+                        BOT_ID_LABEL: manifest.bot_id,
+                        INSTALL_TOKEN_LABEL: install_token,
+                    },
+                )
+                self._verify_volume(docker_volume, volume_name, manifest.bot_id)
+                labels = (docker_volume.attrs or {}).get("Labels") or {}
+                if labels.get(INSTALL_TOKEN_LABEL) == install_token:
+                    created_volumes.append(volume_name)
+                volumes[volume_name] = {
+                    "bind": volume.target,
+                    "mode": "ro" if volume.read_only else "rw",
+                }
+        except Exception:
+            self._cleanup_created_volumes(created_volumes, manifest.bot_id)
+            raise
+        return volumes, created_volumes
+
+    def _cleanup_created_volumes(self, volume_names: list[str], bot_id: str) -> None:
+        """Remove only volumes tagged by this install attempt and not mounted anywhere."""
+        for name in volume_names:
+            try:
+                volume = self.client.volumes.get(name)
+                labels = (volume.attrs or {}).get("Labels") or {}
+                if (
+                    labels.get(MANAGED_LABEL) != "true"
+                    or labels.get(BOT_ID_LABEL) != bot_id
+                    or not labels.get(INSTALL_TOKEN_LABEL)
+                ):
+                    continue
+                users = self.client.containers.list(
+                    all=True, filters={"volume": name}
+                )
+                if users:
+                    continue
+                volume.remove(force=False)
+            except Exception:
+                # Cleanup is best-effort; uncertainty must never risk deleting data.
+                continue
 
     def _reuse_volumes(
         self, manifest: BotManifest, container: Any
