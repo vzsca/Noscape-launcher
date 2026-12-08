@@ -304,4 +304,32 @@ mod tests {
         assert!(matches!(error, ReleaseError::InvalidResponse));
         server.join().expect("mock server thread");
     }
+
+    #[tokio::test]
+    async fn release_client_maps_provider_http_errors() {
+        for (status, body) in [
+            ("403 Forbidden", r#"{"message":"rate limited"}"#),
+            ("500 Internal Server Error", r#"{"message":"server error"}"#),
+        ] {
+            let (api_base, server) = mock_github_api(status, body);
+            let client = client_for(api_base);
+            let error = client
+                .list_releases("vzsca/sample-bot", "sample-bot", "", false)
+                .await
+                .expect_err("provider error");
+            assert!(matches!(error, ReleaseError::Request(_)), "{status}");
+            server.join().expect("mock server thread");
+        }
+    }
+
+    #[tokio::test]
+    async fn release_client_rejects_untrusted_repository_before_network() {
+        let client = client_for("http://127.0.0.1:1".to_owned());
+        let error = client
+            .list_releases("attacker/other-repo", "sample-bot", "", false)
+            .await
+            .expect_err("untrusted repository");
+        assert!(matches!(error, ReleaseError::InvalidRepository));
+    }
+
 }
