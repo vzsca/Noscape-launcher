@@ -282,6 +282,7 @@ def main() -> None:
                 "unknown bot",
                 "missing deployment",
                 "not-installable bot",
+                "missing rollback deployment",
                 "missing container start",
                 "missing container stop",
                 "missing container restart",
@@ -342,6 +343,28 @@ def main() -> None:
                         "python_body": py_body,
                         "rust_body": rs_body,
                     })
+            if mismatches:
+                raise AssertionError(json.dumps(mismatches, indent=2))
+
+            # A current deployment without retained history must produce the
+            # same rollback conflict payload in both implementations.
+            for database in (root / "python.db", root / "rust.db"):
+                with sqlite3.connect(database) as connection:
+                    connection.execute("DELETE FROM deployment_history WHERE bot_id = ?", (BOT_ID,))
+            py_status, py_body = request(
+                python_base, f"/api/v1/bots/{BOT_ID}/rollback", "POST", None
+            )
+            rs_status, rs_body = request(
+                rust_base, f"/api/v1/bots/{BOT_ID}/rollback", "POST", None
+            )
+            if py_status != 409 or rs_status != 409 or py_body != rs_body:
+                mismatches.append({
+                    "case": "rollback without previous deployment",
+                    "python_status": py_status,
+                    "rust_status": rs_status,
+                    "python_body": py_body,
+                    "rust_body": rs_body,
+                })
             if mismatches:
                 raise AssertionError(json.dumps(mismatches, indent=2))
 
