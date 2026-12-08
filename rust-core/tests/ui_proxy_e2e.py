@@ -125,7 +125,9 @@ def main() -> None:
             assert headers.get("Content-Security-Policy")
 
             status, catalogue, _ = request(ui_base, "/api/v1/bots")
-            assert status == 200 and [bot["bot_id"] for bot in catalogue] == [BOT_ID]
+            assert status == 200 and [bot["bot_id"] for bot in catalogue] == [BOT_ID], (
+                status, catalogue
+            )
 
             status, missing, _ = request(
                 ui_base, f"/api/v1/bots/{BOT_ID}/deployment"
