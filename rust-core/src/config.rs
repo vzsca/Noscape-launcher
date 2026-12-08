@@ -13,6 +13,14 @@ pub enum ConfigError {
     EmptyDatabasePath,
 }
 
+fn normalize_database_path(value: String) -> Result<String, ConfigError> {
+    let path = value.trim().to_owned();
+    if path.is_empty() {
+        return Err(ConfigError::EmptyDatabasePath);
+    }
+    Ok(path)
+}
+
 fn parse_loopback_host(value: &str) -> Result<IpAddr, ConfigError> {
     let normalized = value.trim();
     if normalized.eq_ignore_ascii_case("localhost") {
@@ -41,9 +49,9 @@ impl Settings {
         let port_raw = env::var("NOSCAPE_PORT").unwrap_or_else(|_| "8765".into());
         let port_num = port_raw.parse::<u32>().map_err(|_| ConfigError::InvalidInteger("NOSCAPE_PORT"))?;
         if !(1..=65535).contains(&port_num) { return Err(ConfigError::InvalidPort("NOSCAPE_PORT")); }
-        let state_db = env::var("NOSCAPE_STATE_DB").unwrap_or_else(|_| "./data/noscape.db".into());
-        let state_db = state_db.trim().to_owned();
-        if state_db.is_empty() { return Err(ConfigError::EmptyDatabasePath); }
+        let state_db = normalize_database_path(
+            env::var("NOSCAPE_STATE_DB").unwrap_or_else(|_| "./data/noscape.db".into()),
+        )?;
         let log_level = env::var("NOSCAPE_LOG_LEVEL")
             .unwrap_or_else(|_| "info".into())
             .to_lowercase();
@@ -57,6 +65,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn database_path_is_trimmed_and_must_not_be_empty() {
+        assert_eq!(
+            normalize_database_path("  ./data/noscape.db  ".into()).unwrap(),
+            "./data/noscape.db"
+        );
+        assert!(matches!(
+            normalize_database_path("   ".into()),
+            Err(ConfigError::EmptyDatabasePath)
+        ));
+    }
+
     #[test]
     fn loopback_addresses_are_accepted() {
         assert!(IpAddr::from_str("127.0.0.1").unwrap().is_loopback());
