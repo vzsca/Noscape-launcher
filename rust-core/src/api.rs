@@ -600,4 +600,80 @@ mod tests {
 
         assert!(load_manifests(directory.path()).is_err());
     }
+
+    #[test]
+    fn update_request_requires_a_version_and_rejects_unknown_fields() {
+        let request: super::UpdateRequest = serde_json::from_str(
+            r#"{"version":"2.0.0","environment":{"TOKEN":"value"}}"#
+        ).expect("valid update request");
+        assert_eq!(request.version, "2.0.0");
+        assert_eq!(request.environment.get("TOKEN").map(String::as_str), Some("value"));
+
+        assert!(serde_json::from_str::<super::UpdateRequest>(
+            r#"{"version":"2.0.0","unexpected":true}"#
+        ).is_err());
+    }
+
+    #[test]
+    fn requested_release_selects_the_matching_manifest_image() {
+        let manifest: BotManifest = serde_json::from_str(VALID_MANIFEST)
+            .expect("valid manifest");
+        let releases = vec![ReleaseInfo {
+            tag: "v2.0.0".to_owned(),
+            version: "2.0.0".to_owned(),
+            name: "2.0.0".to_owned(),
+            body: String::new(),
+            prerelease: false,
+            published_at: None,
+            html_url: None,
+            image: "ghcr.io/vzsca/sample-bot:2.0.0".to_owned(),
+            current: false,
+        }];
+
+        let target = super::manifest_for_release(&manifest, "2.0.0", &releases)
+            .expect("published release is accepted");
+        assert_eq!(target.version, "2.0.0");
+        assert_eq!(target.image, "ghcr.io/vzsca/sample-bot:2.0.0");
+    }
+
+    #[test]
+    fn requested_prerelease_or_unknown_version_is_rejected() {
+        let manifest: BotManifest = serde_json::from_str(VALID_MANIFEST)
+            .expect("valid manifest");
+        let releases = vec![ReleaseInfo {
+            tag: "v2.0.0-beta.1".to_owned(),
+            version: "2.0.0-beta.1".to_owned(),
+            name: "2.0.0-beta.1".to_owned(),
+            body: String::new(),
+            prerelease: true,
+            published_at: None,
+            html_url: None,
+            image: "ghcr.io/vzsca/sample-bot:2.0.0-beta.1".to_owned(),
+            current: false,
+        }];
+
+        assert!(super::manifest_for_release(&manifest, "2.0.0-beta.1", &releases).is_err());
+        assert!(super::manifest_for_release(&manifest, "9.9.9", &releases).is_err());
+    }
+
+    #[test]
+    fn install_response_matches_the_python_api_contract() {
+        let response = super::BotInstallResponse::from(crate::docker::InstalledBot {
+            bot_id: "sample-bot".to_owned(),
+            container_id: "container-id".to_owned(),
+            container_name: "noscape-sample-bot".to_owned(),
+            version: "1.2.3".to_owned(),
+            image: "ghcr.io/vzsca/sample-bot:1.2.3".to_owned(),
+            image_digest: "sha256:digest".to_owned(),
+            volume_names: vec!["noscape-sample-bot-data".to_owned()],
+            state: "running".to_owned(),
+        });
+        let value = serde_json::to_value(response).expect("serialize response");
+        let object = value.as_object().expect("response object");
+        assert_eq!(object.len(), 6);
+        assert_eq!(object.get("name").and_then(serde_json::Value::as_str), Some("noscape-sample-bot"));
+        assert!(object.get("container_name").is_none());
+        assert!(object.get("image").is_none());
+        assert!(object.get("volume_names").is_none());
+    }
 }
