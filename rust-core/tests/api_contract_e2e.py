@@ -95,6 +95,16 @@ def main() -> None:
             "availability_note": "Contract fixture is not installable.",
         }
         (manifests / f"{BOT_ID}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # Deliberately make filename order differ from bot_id order. Both APIs
+        # must preserve the Python registry's filename-based catalogue ordering.
+        first_by_filename = manifest | {"bot_id": "z-contract-order"}
+        last_by_filename = manifest | {"bot_id": "a-contract-order"}
+        (manifests / "a-first.json").write_text(
+            json.dumps(first_by_filename), encoding="utf-8"
+        )
+        (manifests / "z-last.json").write_text(
+            json.dumps(last_by_filename), encoding="utf-8"
+        )
 
         base_env = os.environ.copy()
         base_env.update({
