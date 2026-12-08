@@ -150,6 +150,10 @@ def main() -> None:
                     f"/api/v1/bots/{BOT_ID}/history?limit=invalid", None, 422,
                 ),
                 (
+                    "history upper bound", "GET",
+                    f"/api/v1/bots/{BOT_ID}/history?limit=101", None, 422,
+                ),
+                (
                     "empty configuration", "POST",
                     f"/api/v1/bots/{BOT_ID}/configuration", {"environment": {}}, 422,
                 ),
@@ -180,6 +184,10 @@ def main() -> None:
                     "/api/v1/containers/does-not-exist/stop", {}, 404,
                 ),
                 (
+                    "missing container restart", "POST",
+                    "/api/v1/containers/does-not-exist/restart", {}, 404,
+                ),
+                (
                     "missing container logs", "GET",
                     "/api/v1/containers/does-not-exist/logs", None, 404,
                 ),
@@ -190,6 +198,10 @@ def main() -> None:
                 (
                     "logs invalid integer", "GET",
                     "/api/v1/containers/does-not-exist/logs?tail=invalid", None, 422,
+                ),
+                (
+                    "logs upper bound", "GET",
+                    "/api/v1/containers/does-not-exist/logs?tail=1001", None, 422,
                 ),
             ]
 
