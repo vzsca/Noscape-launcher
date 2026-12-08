@@ -168,7 +168,7 @@ fn serialize_container(container: DockerContainerSummary) -> ContainerSummary {
     let created = container.created.and_then(|timestamp| {
         chrono::DateTime::from_timestamp(timestamp, 0).map(|value| value.to_rfc3339())
     });
-    let state = container.state.map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_owned());
+    let state = container.state.unwrap_or_else(|| "unknown".to_owned());
     ContainerSummary {
         id: container.id.unwrap_or_default().chars().take(12).collect(),
         name,
