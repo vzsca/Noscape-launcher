@@ -156,6 +156,22 @@ impl DockerRuntime {
         labels.insert(BOT_VERSION_LABEL.to_owned(), manifest.version.clone());
         labels.insert(IMAGE_DIGEST_LABEL.to_owned(), digest.clone());
 
+        // Validate every pre-existing named volume before creating any volume.
+        // Docker's create-volume endpoint is idempotent: it may return an existing
+        // volume, so ownership must be checked before the first side effect.
+        for volume in &manifest.volumes {
+            let name = format!("noscape-{}-{}", manifest.bot_id, volume.name);
+            match self.client.inspect_volume(&name).await {
+                Ok(inspected_volume) => {
+                    let volume_json = serde_json::to_value(inspected_volume)
+                        .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+                    validate_volume_owner(&volume_json, &manifest.bot_id)?;
+                }
+                Err(Error::DockerResponseServerError { status_code: 404, .. }) => {}
+                Err(error) => return Err(DockerRuntimeError::Operation(error)),
+            }
+        }
+
         let mut volume_names = Vec::new();
         let mut binds = Vec::new();
         for volume in &manifest.volumes {
@@ -172,13 +188,7 @@ impl DockerRuntime {
             let inspected_volume = self.client.inspect_volume(&name).await?;
             let volume_json = serde_json::to_value(inspected_volume)
                 .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
-            let labels = volume_json.get("Labels").and_then(serde_json::Value::as_object);
-            if !labels.is_some_and(|labels| {
-                labels.get(MANAGED_LABEL).and_then(serde_json::Value::as_str) == Some("true")
-                    && labels.get(BOT_ID_LABEL).and_then(serde_json::Value::as_str) == Some(manifest.bot_id.as_str())
-            }) {
-                return Err(DockerRuntimeError::VolumeOwnership);
-            }
+            validate_volume_owner(&volume_json, &manifest.bot_id)?;
             binds.push(format!("{}:{}:{}", name, volume.target, if volume.read_only { "ro" } else { "rw" }));
             volume_names.push(name);
         }
@@ -686,6 +696,49 @@ impl DockerRuntime {
             name: inspected.name.unwrap_or_default().trim_start_matches('/').to_owned(),
             lines: text.lines().map(str::to_owned).collect(),
         })
+    }
+}
+
+fn validate_volume_owner(
+    volume: &serde_json::Value,
+    bot_id: &str,
+) -> Result<(), DockerRuntimeError> {
+    let labels = volume.get("Labels").and_then(serde_json::Value::as_object);
+    if !labels.is_some_and(|labels| {
+        labels.get(MANAGED_LABEL).and_then(serde_json::Value::as_str) == Some("true")
+            && labels.get(BOT_ID_LABEL).and_then(serde_json::Value::as_str) == Some(bot_id)
+    }) {
+        return Err(DockerRuntimeError::VolumeOwnership);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod volume_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_volumes_owned_by_the_requested_bot() {
+        let owned = serde_json::json!({"Labels": {
+            MANAGED_LABEL: "true",
+            BOT_ID_LABEL: "bot-a"
+        }});
+        let foreign = serde_json::json!({"Labels": {
+            MANAGED_LABEL: "true",
+            BOT_ID_LABEL: "bot-b"
+        }});
+        let unmanaged = serde_json::json!({"Labels": {
+            BOT_ID_LABEL: "bot-a"
+        }});
+        assert!(validate_volume_owner(&owned, "bot-a").is_ok());
+        assert!(matches!(
+            validate_volume_owner(&foreign, "bot-a"),
+            Err(DockerRuntimeError::VolumeOwnership)
+        ));
+        assert!(matches!(
+            validate_volume_owner(&unmanaged, "bot-a"),
+            Err(DockerRuntimeError::VolumeOwnership)
+        ));
     }
 }
 
