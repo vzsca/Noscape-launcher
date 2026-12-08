@@ -28,6 +28,7 @@ The Rust branch currently serves these compatible routes:
 - `GET /api/v1/bots/{bot_id}/deployment`
 - `GET /api/v1/bots/{bot_id}/history?limit=20`
 - `GET /api/v1/bots/{bot_id}/releases?include_prereleases=false`
+- `POST /api/v1/bots/{bot_id}/install`
 - `GET /api/v1/containers`
 - `POST /api/v1/containers/{container_id}/start`
 - `POST /api/v1/containers/{container_id}/stop`
@@ -36,7 +37,9 @@ The Rust branch currently serves these compatible routes:
 
 The manifest reader validates the existing JSON contract, ignores symlinks/non-JSON files, rejects duplicate IDs, and returns deterministic bot ordering. Docker listing is filtered by the Noscape ownership label; individual actions and log reads re-inspect ownership before operating on a container. The log tail is bounded.
 
-The Python Core remains the production path for the UI. No proxy switch or production cutover has happened. Rust now reads and writes the existing SQLite deployment schema and can query allowlisted GitHub Releases. Install/configuration, update and rollback orchestration are still pending.
+The initial Rust installation flow validates environment input, pulls the manifest-approved image, verifies its repository digest, creates the container using the immutable image ID, creates and verifies bot-owned named volumes, applies container hardening, and waits for a required Docker HEALTHCHECK before persisting deployment state. Mutating operations use per-bot non-blocking locks. Failed candidate containers are cleaned up where possible.
+
+Configuration updates, version updates and rollback orchestration remain pending. The Python Core remains the production path for the UI. No proxy switch or production cutover has happened.
 
 ## Compatibility and security requirements
 
@@ -56,9 +59,9 @@ Preserve the existing deployment safety rules:
 
 ## Stages
 
-1. **Foundation and container parity (implemented; CI validation pending):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
-2. **Persistence and release reads (implemented; CI validation pending):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
-3. **Deployment engine:** port install/configuration/update/rollback, including exact image digest pinning, named-volume ownership, security options, health gates, per-bot serialization and failure recovery.
+1. **Foundation and container parity (implemented; CI green):** Rust crate, loopback configuration, Docker connectivity, manifest validation, health, catalogue, managed container listing/actions/logs.
+2. **Persistence and release reads (implemented; CI green):** current deployment, history, atomic state/history writes, allowlisted GitHub Releases discovery.
+3. **Deployment engine (partially implemented):** initial installation is ported with image digest verification/pinning, named-volume ownership checks, security options, health gates, per-bot serialization and candidate cleanup. Next, port configuration changes, version updates and rollback, preserving volume layout and restoring the previous running container on failure.
 4. **Contract parity:** run the same JSON API contract tests against Python and Rust, including error statuses and response payloads.
 5. **Docker integration:** run end-to-end install/update/rollback tests against a disposable Docker environment and verify recovery behavior.
 6. **UI cutover:** change the Python proxy target only after complete endpoint parity and integration tests pass.
