@@ -215,7 +215,8 @@ def main() -> None:
                 if name == "health":
                     py_stable = {key: value for key, value in py_body.items() if key != "version"}
                     rs_stable = {key: value for key, value in rs_body.items() if key != "version"}
-                    if py_stable != rs_stable or not py_body.get("version") or not rs_body.get("version"):
+                    versions_present = bool(py_body.get("version")) and bool(rs_body.get("version"))
+                    if py_stable != rs_stable or not versions_present:
                         mismatches.append({
                             "case": name,
                             "python_body": py_body,
