@@ -10,7 +10,7 @@ pub enum ReleaseError {
     #[error("Release repository must be in the vzsca namespace")]
     InvalidRepository,
     #[error("GitHub release repository is unavailable")]
-    RepositoryNotFound,
+    RepositoryNotFound(String),
     #[error("GitHub Releases request failed")]
     Request(#[from] reqwest::Error),
     #[error("GitHub API base URL must use HTTPS or loopback HTTP")]
@@ -124,7 +124,7 @@ impl GitHubReleaseClient {
         let url = format!("{}/repos/{repository}/releases?per_page=100", self.api_base);
         let response = self.client.get(url).send().await?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(ReleaseError::RepositoryNotFound);
+            return Err(ReleaseError::RepositoryNotFound(repository.to_owned()));
         }
         let response = response.error_for_status()?;
         let payload = response.json::<Vec<GitHubRelease>>().await
@@ -266,7 +266,7 @@ mod tests {
             .list_releases("vzsca/missing", "missing", "", false)
             .await
             .expect_err("missing repository");
-        assert!(matches!(error, ReleaseError::RepositoryNotFound));
+        assert!(matches!(error, ReleaseError::RepositoryNotFound(ref repository) if repository == "vzsca/missing"));
         server.join().expect("mock server thread");
     }
 
