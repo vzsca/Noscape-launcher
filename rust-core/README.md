@@ -4,7 +4,7 @@ Incremental Rust implementation of the Noscape Launcher backend.
 
 ## Scope
 
-Rust owns the local control API, Docker Engine adapter, manifest validation, deployment persistence, GitHub Releases discovery, and (in later stages) install/update/rollback orchestration. The browser UI remains HTML/CSS/JavaScript. The small static-file server and development/packaging helpers remain Python because rewriting them would add maintenance cost without a meaningful product benefit.
+Rust owns the local control API, Docker Engine adapter, manifest validation, deployment persistence, GitHub Releases discovery, and install/update/rollback orchestration. The browser UI remains HTML/CSS/JavaScript. The small static-file server and development/packaging helpers remain Python because rewriting them would add maintenance cost without a meaningful product benefit.
 
 ## Current migration status
 
@@ -32,7 +32,7 @@ The first Rust install flow validates manifest-defined environment variables, pu
 
 The SQLite adapter preserves the existing `deployments` and `deployment_history` tables. It supports atomic current-state/history writes and reads for current deployment, previous deployment, and bounded history. The GitHub Releases client only accepts repositories in the `vzsca` namespace, uses an 8-second timeout, excludes drafts and excludes prereleases by default, validates versions with SemVer, sorts releases descending, and marks the active version.
 
-The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Installation, configuration updates, version updates and rollback are implemented. The update route validates the requested stable GitHub Release version; configuration updates preserve the existing deployment version while applying declared settings. Contract-level tests cover requested-version selection, prerelease rejection, install response shape and missing-catalogue behavior.
+The Rust service remains loopback-only. The Python Core is still the active backend used by the UI; the UI proxy has deliberately not been switched. Installation, configuration updates, version updates and rollback are implemented. The update route validates the requested stable GitHub Release version; configuration updates preserve the existing deployment version while applying declared settings. Unit tests cover requested-version selection, prerelease rejection, install response shape and missing-catalogue behavior. The dedicated Rust Docker E2E workflow uses two disposable local image tags and a loopback Releases fixture to exercise install, lifecycle actions, update, rollback, SQLite write-failure recovery and persistence across Core restart.
 
 ## Run locally
 
@@ -46,6 +46,7 @@ The service listens on 127.0.0.1:8765 by default. Configuration:
 - `NOSCAPE_PORT` — defaults to `8765`
 - `NOSCAPE_STATE_DB` — defaults to `./data/noscape.db`
 - `NOSCAPE_MANIFEST_DIR` — defaults to `./manifests`, relative to the process working directory
+- `NOSCAPE_GITHUB_API_BASE` — optional Releases API base URL override for local testing; remote URLs must use HTTPS and HTTP is accepted only for loopback hosts
 
 ## Migration rule
 
