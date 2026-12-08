@@ -379,7 +379,7 @@ class BotDeploymentService:
         self, manifest: BotManifest
     ) -> tuple[dict[str, dict[str, str | bool]], list[str]]:
         volumes: dict[str, dict[str, str | bool]] = {}
-        created_volumes: list[str] = []
+        created_volumes: list[tuple[str, str]] = []
         install_token = uuid4().hex
         try:
             for volume in manifest.volumes:
@@ -395,7 +395,7 @@ class BotDeploymentService:
                 self._verify_volume(docker_volume, volume_name, manifest.bot_id)
                 labels = (docker_volume.attrs or {}).get("Labels") or {}
                 if labels.get(INSTALL_TOKEN_LABEL) == install_token:
-                    created_volumes.append(volume_name)
+                    created_volumes.append((volume_name, install_token))
                 volumes[volume_name] = {
                     "bind": volume.target,
                     "mode": "ro" if volume.read_only else "rw",
@@ -405,16 +405,18 @@ class BotDeploymentService:
             raise
         return volumes, created_volumes
 
-    def _cleanup_created_volumes(self, volume_names: list[str], bot_id: str) -> None:
+    def _cleanup_created_volumes(
+        self, created_volumes: list[tuple[str, str]], bot_id: str
+    ) -> None:
         """Remove only volumes tagged by this install attempt and not mounted anywhere."""
-        for name in volume_names:
+        for name, install_token in created_volumes:
             try:
                 volume = self.client.volumes.get(name)
                 labels = (volume.attrs or {}).get("Labels") or {}
                 if (
                     labels.get(MANAGED_LABEL) != "true"
                     or labels.get(BOT_ID_LABEL) != bot_id
-                    or not labels.get(INSTALL_TOKEN_LABEL)
+                    or labels.get(INSTALL_TOKEN_LABEL) != install_token
                 ):
                     continue
                 users = self.client.containers.list(
