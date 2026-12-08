@@ -32,6 +32,20 @@ fn parse_release_version(tag: &str) -> Option<Version> {
     Version::parse(version).ok()
 }
 
+fn trusted_release_url(value: &str, repository: &str, tag: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == format!("/{repository}/releases/tag/{tag}")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
     #[serde(default)]
@@ -138,14 +152,17 @@ impl GitHubReleaseClient {
             let Some(tag) = item.tag_name else { continue };
             let Some(parsed_version) = parse_release_version(&tag) else { continue };
             let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+            let name = item.name.filter(|name| !name.is_empty()).unwrap_or_else(|| tag.clone());
+            let html_url = item.html_url
+                .filter(|url| trusted_release_url(url, repository, &tag));
             releases.push((parsed_version, ReleaseInfo {
                 tag: tag.clone(),
                 version: version.clone(),
-                name: item.name.filter(|name| !name.is_empty()).unwrap_or(tag),
+                name,
                 body: item.body.unwrap_or_default(),
                 prerelease: item.prerelease,
                 published_at: item.published_at,
-                html_url: item.html_url,
+                html_url,
                 image: format!("ghcr.io/vzsca/{bot_id}:{version}"),
                 current: version == current_version,
             }));
@@ -215,6 +232,29 @@ mod tests {
                 matches!(validate_api_base(invalid), Err(ReleaseError::InvalidApiBase)),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn release_html_urls_must_match_the_canonical_github_release_page() {
+        for trusted in [
+            "https://github.com/vzsca/sample-bot/releases/tag/v1.2.3",
+        ] {
+            assert!(super::trusted_release_url(
+                trusted, "vzsca/sample-bot", "v1.2.3"
+            ));
+        }
+        for untrusted in [
+            "http://github.com/vzsca/sample-bot/releases/tag/v1.2.3",
+            "https://github.com.evil.example/vzsca/sample-bot/releases/tag/v1.2.3",
+            "https://user@github.com/vzsca/sample-bot/releases/tag/v1.2.3",
+            "https://github.com/vzsca/other/releases/tag/v1.2.3",
+            "https://github.com/vzsca/sample-bot/releases/tag/v1.2.3?next=evil",
+            "https://github.com/vzsca/sample-bot/releases/tag/v1.2.3#fragment",
+        ] {
+            assert!(!super::trusted_release_url(
+                untrusted, "vzsca/sample-bot", "v1.2.3"
+            ), "{untrusted}");
         }
     }
 
