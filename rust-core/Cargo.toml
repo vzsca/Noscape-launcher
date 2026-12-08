@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 bollard = "0.19"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util = "0.3"
 regex = "1.11"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
