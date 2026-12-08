@@ -630,6 +630,7 @@ impl IntoResponse for ApiError {
 #[cfg(test)]
 mod tests {
     use super::load_manifests;
+    use axum::http::StatusCode;
     use crate::{manifest::BotManifest, releases::ReleaseInfo};
     use std::fs;
     use tempfile::tempdir;
