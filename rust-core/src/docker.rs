@@ -939,6 +939,58 @@ mod recovery_tests {
         (result, recorded)
     }
 
+    async fn run_install_cleanup_case(
+        fail_candidate_removal: bool,
+    ) -> (Result<(), DockerRuntimeError>, Vec<String>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let state = MockDockerState {
+            calls: calls.clone(),
+            fail_candidate_removal,
+            invalidate_previous_owner: false,
+            previous_start_noop: false,
+        };
+        let app = Router::new().fallback(any(docker_api)).with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Docker API");
+        let address: SocketAddr = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock Docker API server");
+        });
+        let client = Docker::connect_with_http(
+            &format!("http://{address}"),
+            4,
+            API_DEFAULT_VERSION,
+        )
+        .expect("connect Bollard to mock Docker API");
+        let runtime = DockerRuntime { client };
+        let result = runtime.remove_failed_install_candidate("candidate").await;
+
+        server.abort();
+        let recorded = calls.lock().await.clone();
+        (result, recorded)
+    }
+
+    #[tokio::test]
+    async fn failed_install_candidate_cleanup_is_reported_as_recovery_failure() {
+        let (result, calls) = run_install_cleanup_case(true).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
+        assert!(calls.iter().any(|call| {
+            call.starts_with("DELETE ") && call.contains("/containers/candidate")
+        }));
+    }
+
+    #[tokio::test]
+    async fn failed_install_candidate_is_removed_after_startup_failure() {
+        let (result, calls) = run_install_cleanup_case(false).await;
+
+        assert!(result.is_ok());
+        assert!(calls.iter().any(|call| {
+            call.starts_with("DELETE ") && call.contains("/containers/candidate")
+        }));
+    }
+
     async fn operation_failure_api(request: Request<Body>) -> Response<Body> {
         let method = request.method().to_string();
         let path = request.uri().path().to_owned();
