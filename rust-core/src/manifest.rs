@@ -95,7 +95,11 @@ impl BotManifest {
         let version = VERSION.get_or_init(|| {
             Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$").expect("constant regex")
         });
-        if !version.is_match(&self.version) || !version.is_match(&self.min_core_version) {
+        if !version.is_match(&self.version)
+            || !version.is_match(&self.min_core_version)
+            || semver::Version::parse(&self.version).is_err()
+            || semver::Version::parse(&self.min_core_version).is_err()
+        {
             return Err(ManifestError::SemanticVersion);
         }
         if self.image != format!("ghcr.io/vzsca/{}:{}", self.bot_id, self.version) {
@@ -171,6 +175,17 @@ mod tests {
     }
     #[test]
     fn accepts_valid_manifest() { assert!(sample().validate().is_ok()); }
+    #[test]
+    fn rejects_non_semver_numeric_components() {
+        let mut value = sample();
+        value.min_core_version = "01.2.3".into();
+        assert_eq!(value.validate(), Err(ManifestError::SemanticVersion));
+        value = sample();
+        value.version = "1.02.3".into();
+        value.image = "ghcr.io/vzsca/sample-bot:1.02.3".into();
+        assert_eq!(value.validate(), Err(ManifestError::SemanticVersion));
+    }
+
     #[test]
     fn rejects_image_mismatch() {
         let mut value = sample();
