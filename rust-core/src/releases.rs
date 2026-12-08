@@ -237,13 +237,11 @@ mod tests {
 
     #[test]
     fn release_html_urls_must_match_the_canonical_github_release_page() {
-        for trusted in [
+        assert!(super::trusted_release_url(
             "https://github.com/vzsca/sample-bot/releases/tag/v1.2.3",
-        ] {
-            assert!(super::trusted_release_url(
-                trusted, "vzsca/sample-bot", "v1.2.3"
-            ));
-        }
+            "vzsca/sample-bot",
+            "v1.2.3",
+        ));
         for untrusted in [
             "http://github.com/vzsca/sample-bot/releases/tag/v1.2.3",
             "https://github.com.evil.example/vzsca/sample-bot/releases/tag/v1.2.3",
