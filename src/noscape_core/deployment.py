@@ -377,7 +377,7 @@ class BotDeploymentService:
 
     def _create_volumes(
         self, manifest: BotManifest
-    ) -> tuple[dict[str, dict[str, str | bool]], list[str]]:
+    ) -> tuple[dict[str, dict[str, str | bool]], list[tuple[str, str]]]:
         volumes: dict[str, dict[str, str | bool]] = {}
         created_volumes: list[tuple[str, str]] = []
         install_token = uuid4().hex
