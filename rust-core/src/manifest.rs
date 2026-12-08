@@ -123,7 +123,7 @@ impl BotManifest {
         let mut volume_names = std::collections::HashSet::new();
         let mut volume_targets = std::collections::HashSet::new();
         for volume in &self.volumes {
-            if !VOLUME_NAME.get().expect("initialized").is_match(&volume.name)
+            if !volume_name.is_match(&volume.name)
                 || !volume_names.insert(&volume.name)
                 || !volume_targets.insert(&volume.target) {
                 return Err(ManifestError::Volume);
