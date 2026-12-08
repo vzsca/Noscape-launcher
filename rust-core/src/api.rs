@@ -342,9 +342,17 @@ async fn install_bot(
         tracing::error!(error = %error, bot_id = %bot_id, "Installed container could not be recorded");
         match state.docker.remove_bot_container(&installed.container_id, &bot_id).await {
             Ok(()) | Err(DockerRuntimeError::NotFound(_)) => {
+                if let Err(cleanup_error) = state.docker.cleanup_failed_install_volumes(
+                    &installed.volume_names,
+                    &installed.bot_id,
+                    &installed.install_operation_id,
+                ).await {
+                    tracing::error!(error = %cleanup_error, bot_id = %bot_id, "Failed to clean up install volumes after state write failure");
+                    return Err(ApiError::from_docker(DockerRuntimeError::RecoveryFailed));
+                }
                 return Err(ApiError::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Deployment state could not be saved; the unrecorded container was removed",
+                    "Deployment state could not be saved; the unrecorded container and unused install volumes were removed",
                 ));
             }
             Err(cleanup_error) => {
