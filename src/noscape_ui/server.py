@@ -70,7 +70,8 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
     def _valid_local_host(self) -> bool:
         try:
             host = urlsplit("//" + self.headers.get("Host", ""))
-            return host.hostname in _LOOPBACK_HOSTS and host.port == self.server.server_port
+            port = host.port if host.port is not None else 80
+            return host.hostname in _LOOPBACK_HOSTS and port == self.server.server_port
         except ValueError:
             return False
 
@@ -83,7 +84,7 @@ class NoscapeUIHandler(SimpleHTTPRequestHandler):
             return (
                 parsed.scheme == "http"
                 and parsed.hostname in _LOOPBACK_HOSTS
-                and parsed.port == self.server.server_port
+                and (parsed.port if parsed.port is not None else 80) == self.server.server_port
                 and parsed.username is None
                 and parsed.password is None
                 and parsed.path in {"", "/"}

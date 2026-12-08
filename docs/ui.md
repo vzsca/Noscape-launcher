@@ -92,8 +92,10 @@ The UI has no user authentication. The operator name is a local browser
 preference, not an account or access-control boundary. The proxy accepts only
 versioned API paths, limits request bodies to 1 MiB, forwards only to a
 loopback Core origin, validates local Host and same-origin POST requests, and
-sets restrictive browser security headers. These controls do not turn the
-launcher into a multi-user or remotely accessible service.
+sets restrictive browser security headers.
 
-Keep both processes on loopback. Do not expose the Core API, UI server or
-Docker socket to a LAN/WAN or an untrusted browser context.
+These proxy checks protect requests routed through the UI server. The Core API
+itself remains unauthenticated and must not be exposed to untrusted browser
+origins. Keep both processes on loopback. Do not expose the Core API, UI server
+or Docker socket to a LAN/WAN. A future remote-access mode requires Core-level
+Host/Origin protection and authentication, not just the UI proxy checks.
