@@ -79,3 +79,8 @@ jobs:
         env:
           NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
         run: python rust-core/tests/ui_proxy_e2e.py
+
+      - name: Compare Python and Rust API contract behavior
+        env:
+          NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
+        run: python rust-core/tests/api_contract_e2e.py
