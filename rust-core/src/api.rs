@@ -237,22 +237,28 @@ impl From<crate::docker::InstalledBot> for BotInstallResponse {
     }
 }
 
-fn manifest_for_release(
-    manifest: &BotManifest,
-    version: &str,
-    releases: &[ReleaseInfo],
-) -> Result<BotManifest, ApiError> {
+fn validate_release_version(version: &str) -> Result<(), ApiError> {
     static RELEASE_VERSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let version_pattern = RELEASE_VERSION.get_or_init(|| {
         regex::Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
             .expect("constant release version regex")
     });
-    if !version_pattern.is_match(version) {
-        return Err(ApiError::new(
+    if version_pattern.is_match(version) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Version must use the supported semantic version format",
-        ));
+        ))
     }
+}
+
+fn manifest_for_release(
+    manifest: &BotManifest,
+    version: &str,
+    releases: &[ReleaseInfo],
+) -> Result<BotManifest, ApiError> {
+    validate_release_version(version)?;
     if !releases.iter().any(|release| release.version == version && !release.prerelease) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -275,6 +281,7 @@ async fn install_bot(
     Json(request): Json<InstallRequest>,
 ) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    validate_release_version(&request.version)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
