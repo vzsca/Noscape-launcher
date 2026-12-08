@@ -14,7 +14,7 @@ use serde_json::json;
 use std::{
     collections::HashSet,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -53,7 +53,7 @@ async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
-fn load_manifests(directory: &PathBuf) -> Result<Vec<BotManifest>, ApiError> {
+fn load_manifests(directory: &Path) -> Result<Vec<BotManifest>, ApiError> {
     let entries = fs::read_dir(directory).map_err(|_| {
         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Bot manifest catalogue is unavailable")
     })?;
@@ -202,7 +202,7 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::load_manifests;
     use std::fs;
     use tempfile::tempdir;
 
@@ -219,7 +219,7 @@ mod tests {
         fs::write(directory.path().join("sample-bot.json"), VALID_MANIFEST)
             .expect("write manifest");
 
-        let manifests = load_manifests(&directory.path().to_path_buf())
+        let manifests = load_manifests(directory.path())
             .expect("valid manifest catalogue");
 
         assert_eq!(manifests.len(), 1);
