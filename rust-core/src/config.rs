@@ -23,7 +23,12 @@ pub struct Settings {
 impl Settings {
     pub fn from_env() -> Result<Self, ConfigError> {
         let host_raw = env::var("NOSCAPE_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-        let host = IpAddr::from_str(host_raw.trim()).map_err(|_| ConfigError::NonLoopbackHost)?;
+        let host_value = if host_raw.trim().eq_ignore_ascii_case("localhost") {
+            "127.0.0.1"
+        } else {
+            host_raw.trim()
+        };
+        let host = IpAddr::from_str(host_value).map_err(|_| ConfigError::NonLoopbackHost)?;
         if !host.is_loopback() { return Err(ConfigError::NonLoopbackHost); }
         let port_raw = env::var("NOSCAPE_PORT").unwrap_or_else(|_| "8765".into());
         let port_num = port_raw.parse::<u32>().map_err(|_| ConfigError::InvalidInteger("NOSCAPE_PORT"))?;
