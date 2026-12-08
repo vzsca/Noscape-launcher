@@ -19,6 +19,8 @@ pub enum DockerRuntimeError {
     NotFound,
     #[error("Container is not managed by Noscape")]
     NotManaged,
+    #[error("Unsupported container action")]
+    UnsupportedAction,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,9 +114,7 @@ impl DockerRuntime {
             "start" => self.client.start_container::<String>(container_id, None).await?,
             "stop" => self.client.stop_container(container_id, Some(10)).await?,
             "restart" => self.client.restart_container(container_id, Some(10)).await?,
-            _ => return Err(DockerRuntimeError::Connection(Error::InvalidResponseError {
-                message: "Unsupported container action".to_owned(),
-            })),
+            _ => return Err(DockerRuntimeError::UnsupportedAction),
         }
 
         let inspected = self.inspect_managed(container_id).await?;
