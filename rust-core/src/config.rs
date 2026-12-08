@@ -30,6 +30,7 @@ pub struct Settings {
     pub host: IpAddr,
     pub port: u16,
     pub state_db: String,
+    pub log_level: String,
     pub manifest_dir: PathBuf,
 }
 
@@ -41,11 +42,15 @@ impl Settings {
         let port_num = port_raw.parse::<u32>().map_err(|_| ConfigError::InvalidInteger("NOSCAPE_PORT"))?;
         if !(1..=65535).contains(&port_num) { return Err(ConfigError::InvalidPort("NOSCAPE_PORT")); }
         let state_db = env::var("NOSCAPE_STATE_DB").unwrap_or_else(|_| "./data/noscape.db".into());
-        if state_db.trim().is_empty() { return Err(ConfigError::EmptyDatabasePath); }
+        let state_db = state_db.trim().to_owned();
+        if state_db.is_empty() { return Err(ConfigError::EmptyDatabasePath); }
+        let log_level = env::var("NOSCAPE_LOG_LEVEL")
+            .unwrap_or_else(|_| "info".into())
+            .to_lowercase();
         let manifest_dir = env::var_os("NOSCAPE_MANIFEST_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("manifests"));
-        Ok(Self { host, port: port_num as u16, state_db, manifest_dir })
+        Ok(Self { host, port: port_num as u16, state_db, log_level, manifest_dir })
     }
 }
 
