@@ -96,13 +96,13 @@ try {
   }
 
   await page.goto(uiOrigin + "/dashboard");
-  await page.getByText("Sample Bot", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
-  await page.getByText("Bot on", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+  await page.locator("#dash-bots").getByText("Sample Bot", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+  await page.locator("#dash-bots").getByText("Bot on", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
   await page.getByText("Online", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
 
   await page.goto(uiOrigin + "/catalogue");
   await page.getByText("Live Core browser integration fixture", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
-  await page.getByText("Sample Bot", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+  await page.locator("#catalogue-list").getByText("Sample Bot", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
 
   await page.goto(uiOrigin + "/dashboard");
   await page.locator("#new-bot").click();
