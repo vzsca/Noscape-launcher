@@ -237,7 +237,9 @@ impl DockerRuntime {
         }.await;
 
         if let Err(error) = startup {
-            let _ = self.client.remove_container(&created.id, None::<bollard::query_parameters::RemoveContainerOptions>).await;
+            let _ = self.client.remove_container(&created.id, Some(RemoveContainerOptions {
+                force: true, v: false, link: false,
+            })).await;
             return Err(error);
         }
 
@@ -418,7 +420,9 @@ impl DockerRuntime {
         }.await;
 
         if let Err(error) = operation {
-            let _ = self.client.remove_container(&candidate.id, None::<bollard::query_parameters::RemoveContainerOptions>).await;
+            let _ = self.client.remove_container(&candidate.id, Some(RemoveContainerOptions {
+                force: true, v: false, link: false,
+            })).await;
             if old_was_running {
                 if let Err(restore_error) = self.client.start_container(current_container_id, None::<StartContainerOptions<String>>).await {
                     tracing::error!(error = %restore_error, bot_id = %manifest.bot_id, "Failed to restore previous deployment after update failure");
