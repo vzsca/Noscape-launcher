@@ -60,6 +60,9 @@ pub struct BotManifest {
 pub enum ManifestError {
     #[error("Invalid manifest version")] ManifestVersion,
     #[error("Invalid bot ID")] BotId,
+    #[error("Invalid bot name")] Name,
+    #[error("Invalid bot description")] Description,
+    #[error("Invalid availability note")] AvailabilityNote,
     #[error("Invalid semantic version")] SemanticVersion,
     #[error("Bot image must match the bot ID and version")] ImageReference,
     #[error("Invalid release repository")] ReleaseRepository,
@@ -91,6 +94,13 @@ impl BotManifest {
 
         if self.manifest_version != 1 { return Err(ManifestError::ManifestVersion); }
         if !bot_id.is_match(&self.bot_id) { return Err(ManifestError::BotId); }
+        if self.name.is_empty() || self.name.len() > 80 { return Err(ManifestError::Name); }
+        if self.description.as_ref().is_some_and(|value| value.len() > 500) {
+            return Err(ManifestError::Description);
+        }
+        if self.availability_note.as_ref().is_some_and(|value| value.len() > 240) {
+            return Err(ManifestError::AvailabilityNote);
+        }
         static VERSION: OnceLock<Regex> = OnceLock::new();
         let version = VERSION.get_or_init(|| {
             Regex::new(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$").expect("constant regex")
@@ -135,7 +145,9 @@ impl BotManifest {
                 || !volume_targets.insert(&volume.target) {
                 return Err(ManifestError::Volume);
             }
-            if !safe_volume_target(&volume.target) { return Err(ManifestError::UnsafeVolumeTarget); }
+            if volume.target.len() > 200 || !safe_volume_target(&volume.target) {
+                return Err(ManifestError::UnsafeVolumeTarget);
+            }
         }
         if let Some(check) = &self.healthcheck {
             if !(1..=600).contains(&check.startup_timeout_seconds)
