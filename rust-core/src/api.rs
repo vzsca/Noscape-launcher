@@ -1,7 +1,7 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DeploymentIdentity, DockerRuntime, DockerRuntimeError},
     deployment::{try_lock_bot, validate_environment, merge_update_environment, DeploymentError},
-    store::{DeploymentHistoryEntry, DeploymentStore, DeploymentWrite, StoreError},
+    store::{DeploymentHistoryEntry, DeploymentRecord, DeploymentStore, DeploymentWrite, StoreError},
     releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
     manifest::BotManifest,
 };
@@ -38,6 +38,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/bots/{bot_id}/history", get(get_bot_history))
         .route("/api/v1/bots/{bot_id}/releases", get(list_bot_releases))
         .route("/api/v1/bots/{bot_id}/install", post(install_bot))
+        .route("/api/v1/bots/{bot_id}/configuration", post(update_bot_configuration))
         .route("/api/v1/bots/{bot_id}/update", post(update_bot))
         .route("/api/v1/bots/{bot_id}/rollback", post(rollback_bot))
         .route("/api/v1/containers", get(list_containers))
@@ -301,6 +302,65 @@ async fn install_bot(
 }
 
 
+async fn update_deployment_locked(
+    state: &AppState,
+    bot_id: &str,
+    target_manifest: BotManifest,
+    current: DeploymentRecord,
+    supplied_environment: HashMap<String, String>,
+) -> Result<Json<BotInstallResponse>, ApiError> {
+    if current.version == target_manifest.version && supplied_environment.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "The requested bot version is already installed; provide configuration changes to recreate it",
+        ));
+    }
+
+    let existing_environment = state.docker.deployment_environment(
+        &current.container_id, bot_id, &current.version, &current.image_digest,
+    ).await.map_err(ApiError::from_docker)?;
+    let environment = merge_update_environment(
+        &target_manifest,
+        &existing_environment,
+        &supplied_environment,
+    ).map_err(ApiError::from_deployment)?;
+
+    let updated = state.docker.update_bot(
+        &target_manifest,
+        &current.container_id,
+        &current.version,
+        &current.image_digest,
+        &environment,
+    ).await.map_err(ApiError::from_docker)?;
+    let write = DeploymentWrite {
+        bot_id: &updated.bot_id,
+        container_id: &updated.container_id,
+        container_name: &updated.container_name,
+        version: &updated.version,
+        image: &updated.image,
+        image_digest: &updated.image_digest,
+        volume_names: &updated.volume_names,
+        status: &updated.state,
+        action: "update",
+    };
+    if let Err(error) = state.store.record_deployment(write).await {
+        tracing::error!(error = %error, bot_id = %bot_id, "Updated deployment could not be recorded");
+        if let Err(recovery_error) = state.docker.recover_failed_update(
+            &updated.container_id,
+            &current.container_id,
+            bot_id,
+            current.status == "running",
+        ).await {
+            tracing::error!(error = %recovery_error, bot_id = %bot_id, "Update recovery failed");
+        }
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Deployment state could not be saved; recovery was attempted",
+        ));
+    }
+    Ok(Json(updated.into()))
+}
+
 async fn update_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
@@ -325,46 +385,43 @@ async fn update_bot(
         false,
     ).await.map_err(ApiError::from_release)?;
     let target_manifest = manifest_for_release(&manifest, &request.version, &releases)?;
-    if current.version == target_manifest.version && request.environment.is_empty() {
+
+    update_deployment_locked(
+        &state,
+        &bot_id,
+        target_manifest,
+        current,
+        request.environment,
+    ).await
+}
+
+async fn update_bot_configuration(
+    State(state): State<AppState>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<InstallRequest>,
+) -> Result<Json<BotInstallResponse>, ApiError> {
+    if request.environment.is_empty() {
         return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The requested bot version is already installed; provide configuration changes to recreate it",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Provide at least one configuration value to change",
         ));
     }
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let manifest = load_manifests(&state.manifest_dir)?
+        .into_iter()
+        .find(|manifest| manifest.bot_id == bot_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Bot not found: {bot_id}")))?;
+    let current = state.store.get_current(&bot_id).await
+        .map_err(ApiError::from_store)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Bot has no recorded deployment"))?;
 
-    let existing_environment = state.docker.deployment_environment(
-        &current.container_id, &bot_id, &current.version, &current.image_digest,
-    ).await.map_err(ApiError::from_docker)?;
-    let environment = merge_update_environment(&target_manifest, &existing_environment, &request.environment)
-        .map_err(ApiError::from_deployment)?;
-
-    let updated = state.docker.update_bot(
-        &target_manifest, &current.container_id, &current.version, &current.image_digest, &environment,
-    ).await.map_err(ApiError::from_docker)?;
-    let write = DeploymentWrite {
-        bot_id: &updated.bot_id,
-        container_id: &updated.container_id,
-        container_name: &updated.container_name,
-        version: &updated.version,
-        image: &updated.image,
-        image_digest: &updated.image_digest,
-        volume_names: &updated.volume_names,
-        status: &updated.state,
-        action: "update",
-    };
-    if let Err(error) = state.store.record_deployment(write).await {
-        tracing::error!(error = %error, bot_id = %bot_id, "Updated deployment could not be recorded");
-        if let Err(recovery_error) = state.docker.recover_failed_update(
-            &updated.container_id, &current.container_id, &bot_id, current.status == "running",
-        ).await {
-            tracing::error!(error = %recovery_error, bot_id = %bot_id, "Update recovery failed");
-        }
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Deployment state could not be saved; recovery was attempted",
-        ));
-    }
-    Ok(Json(updated.into()))
+    update_deployment_locked(
+        &state,
+        &bot_id,
+        manifest,
+        current,
+        request.environment,
+    ).await
 }
 
 async fn rollback_bot(
