@@ -1,41 +1,15 @@
-#![allow(dead_code)]
-
+mod api;
 mod config;
 mod docker;
 mod manifest;
 mod store;
 
-use axum::{routing::get, Json, Router};
+use api::AppState;
 use config::Settings;
-use serde::Serialize;
 use std::{net::SocketAddr, path::Path, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
-
-#[derive(Clone)]
-struct AppState {
-    docker: Arc<docker::DockerRuntime>,
-    _store: store::DeploymentStore,
-}
-
-#[derive(Serialize)]
-struct HealthResponse {
-    status: &'static str,
-    version: &'static str,
-    docker: &'static str,
-}
-
-async fn health(
-    axum::extract::State(state): axum::extract::State<AppState>,
-) -> Json<HealthResponse> {
-    let available = state.docker.ping().await;
-    Json(HealthResponse {
-        status: if available { "ok" } else { "degraded" },
-        version: env!("CARGO_PKG_VERSION"),
-        docker: if available { "available" } else { "unavailable" },
-    })
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,21 +22,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = Settings::from_env()?;
     if settings.state_db != ":memory:" {
         if let Some(parent) = Path::new(&settings.state_db).parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
     }
-    let database = store::DeploymentStore::connect(&settings.state_db).await?;
+
+    // Keep the existing SQLite schema available for the later deployment API port.
+    let _database = store::DeploymentStore::connect(&settings.state_db).await?;
     let docker = Arc::new(docker::DockerRuntime::connect()?);
     let state = AppState {
         docker,
-        _store: database,
+        manifest_dir: settings.manifest_dir,
     };
 
-    let app = Router::new()
-        .route("/api/v1/health", get(health))
-        .with_state(state)
-        .layer(TraceLayer::new_for_http());
-
+    let app = api::router(state).layer(TraceLayer::new_for_http());
     let address = SocketAddr::new(settings.host, settings.port);
     let listener = TcpListener::bind(address).await?;
     tracing::info!(%address, "Noscape Rust Core listening");
