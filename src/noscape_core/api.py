@@ -228,6 +228,12 @@ def create_app(
     )
     def update_bot(bot_id: str, payload: BotUpdateRequest, request: Request):
         manifest = registry(request).get(bot_id)
+        current = request.app.state.state_store_factory().get_current(bot_id)
+        if current is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": f"Bot not installed: {bot_id}"},
+            )
         if manifest.release_repository is None:
             return JSONResponse(
                 status_code=409,
@@ -249,7 +255,6 @@ def create_app(
         )
         result = deployment_service(request).update(target_manifest, payload.environment)
         return BotInstallResponse(**result)
-
     @app.post(
         "/api/v1/bots/{bot_id}/rollback",
         response_model=BotInstallResponse,
