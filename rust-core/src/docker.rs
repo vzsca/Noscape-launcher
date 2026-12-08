@@ -3,7 +3,7 @@
 use bollard::{
     container::{Config, CreateContainerOptions, InspectContainerOptions, ListContainersOptions, LogsOptions, RemoveContainerOptions, RestartContainerOptions, StartContainerOptions, StopContainerOptions},
     image::CreateImageOptions,
-    volume::CreateVolumeOptions,
+    volume::{CreateVolumeOptions, RemoveVolumeOptions},
     errors::Error,
     models::{ContainerSummary as DockerContainerSummary, HostConfig},
     Docker,
@@ -11,8 +11,17 @@ use bollard::{
 use futures_util::TryStreamExt;
 use crate::manifest::BotManifest;
 use serde::Serialize;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::atomic::{AtomicU64, Ordering}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use thiserror::Error as ThisError;
+
+fn new_install_operation_id() -> String {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = INSTALL_OPERATION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{timestamp}-{sequence}", std::process::id())
+}
 
 pub const MANAGED_LABEL: &str = "io.noscape.managed";
 
@@ -20,6 +29,8 @@ pub const MANAGED_LABEL: &str = "io.noscape.managed";
 pub const BOT_ID_LABEL: &str = "io.noscape.bot-id";
 pub const BOT_VERSION_LABEL: &str = "io.noscape.bot-version";
 pub const IMAGE_DIGEST_LABEL: &str = "io.noscape.image-digest";
+pub const INSTALL_OPERATION_LABEL: &str = "io.noscape.install-operation";
+static INSTALL_OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
 pub struct DeploymentIdentity<'a> {
@@ -172,25 +183,38 @@ impl DockerRuntime {
             }
         }
 
+        let install_operation_id = new_install_operation_id();
         let mut volume_names = Vec::new();
         let mut binds = Vec::new();
-        for volume in &manifest.volumes {
-            let name = format!("noscape-{}-{}", manifest.bot_id, volume.name);
-            let mut volume_labels = HashMap::new();
-            volume_labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
-            volume_labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
-            self.client.create_volume(CreateVolumeOptions {
-                name: name.clone(),
-                driver: "local".to_owned(),
-                driver_opts: HashMap::new(),
-                labels: volume_labels,
-            }).await?;
-            let inspected_volume = self.client.inspect_volume(&name).await?;
-            let volume_json = serde_json::to_value(inspected_volume)
-                .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
-            validate_volume_owner(&volume_json, &manifest.bot_id)?;
-            binds.push(format!("{}:{}:{}", name, volume.target, if volume.read_only { "ro" } else { "rw" }));
-            volume_names.push(name);
+        let mut volume_candidates = Vec::new();
+        let prepare_volumes = async {
+            for volume in &manifest.volumes {
+                let name = format!("noscape-{}-{}", manifest.bot_id, volume.name);
+                // Track the name before the request in case Docker creates the
+                // volume but the client loses the response.
+                volume_candidates.push(name.clone());
+                let mut volume_labels = HashMap::new();
+                volume_labels.insert(MANAGED_LABEL.to_owned(), "true".to_owned());
+                volume_labels.insert(BOT_ID_LABEL.to_owned(), manifest.bot_id.clone());
+                volume_labels.insert(INSTALL_OPERATION_LABEL.to_owned(), install_operation_id.clone());
+                self.client.create_volume(CreateVolumeOptions {
+                    name: name.clone(),
+                    driver: "local".to_owned(),
+                    driver_opts: HashMap::new(),
+                    labels: volume_labels,
+                }).await?;
+                let inspected_volume = self.client.inspect_volume(&name).await?;
+                let volume_json = serde_json::to_value(inspected_volume)
+                    .map_err(|_| DockerRuntimeError::InvalidContainerMetadata)?;
+                validate_volume_owner(&volume_json, &manifest.bot_id)?;
+                binds.push(format!("{}:{}:{}", name, volume.target, if volume.read_only { "ro" } else { "rw" }));
+                volume_names.push(name);
+            }
+            Ok::<(), DockerRuntimeError>(())
+        }.await;
+        if let Err(error) = prepare_volumes {
+            self.cleanup_failed_install_volumes(&volume_candidates, &manifest.bot_id, &install_operation_id).await?;
+            return Err(error);
         }
 
         let env = environment.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>();
@@ -214,10 +238,16 @@ impl DockerRuntime {
             ..Default::default()
         };
         let name = format!("noscape-{}", manifest.bot_id);
-        let created = self.client.create_container(
+        let created = match self.client.create_container(
             Some(CreateContainerOptions { name: name.clone(), platform: None }),
             config,
-        ).await?;
+        ).await {
+            Ok(created) => created,
+            Err(error) => {
+                self.cleanup_failed_install_volumes(&volume_candidates, &manifest.bot_id, &install_operation_id).await?;
+                return Err(DockerRuntimeError::Operation(error));
+            }
+        };
 
         let startup = async {
             self.client.start_container(&created.id, None::<StartContainerOptions<String>>).await?;
@@ -254,6 +284,7 @@ impl DockerRuntime {
 
         if let Err(error) = startup {
             self.remove_failed_install_candidate(&created.id).await?;
+            self.cleanup_failed_install_volumes(&volume_candidates, &manifest.bot_id, &install_operation_id).await?;
             return Err(error);
         }
 
@@ -270,6 +301,64 @@ impl DockerRuntime {
     }
 
 
+
+    /// Remove only volumes carrying this install attempt's unique label and not
+    /// referenced by any container. Non-force removal is the final race guard.
+    async fn cleanup_failed_install_volumes(
+        &self,
+        volume_names: &[String],
+        bot_id: &str,
+        install_operation_id: &str,
+    ) -> Result<(), DockerRuntimeError> {
+        for name in volume_names {
+            let inspected = match self.client.inspect_volume(name).await {
+                Ok(volume) => volume,
+                Err(Error::DockerResponseServerError { status_code: 404, .. }) => continue,
+                Err(_) => return Err(DockerRuntimeError::RecoveryFailed),
+            };
+            let value = serde_json::to_value(inspected)
+                .map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+            let labels = value.get("Labels").and_then(serde_json::Value::as_object);
+            let belongs_to_attempt = labels.is_some_and(|labels| {
+                labels.get(INSTALL_OPERATION_LABEL).and_then(serde_json::Value::as_str)
+                    == Some(install_operation_id)
+                    && labels.get(BOT_ID_LABEL).and_then(serde_json::Value::as_str)
+                        == Some(bot_id)
+                    && labels.get(MANAGED_LABEL).and_then(serde_json::Value::as_str)
+                        == Some("true")
+            });
+            if !belongs_to_attempt {
+                continue;
+            }
+
+            let containers = self.client.list_containers(Some(ListContainersOptions {
+                all: true,
+                ..Default::default()
+            })).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+            let mut in_use = false;
+            for container in containers {
+                let inspected = self.client.inspect_container(
+                    &container.id, None::<InspectContainerOptions>,
+                ).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+                let container_json = serde_json::to_value(inspected)
+                    .map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+                let mounts = container_json.get("Mounts").and_then(serde_json::Value::as_array);
+                if mounts.is_some_and(|mounts| mounts.iter().any(|mount| {
+                    mount.get("Type").and_then(serde_json::Value::as_str) == Some("volume")
+                        && mount.get("Name").and_then(serde_json::Value::as_str) == Some(name.as_str())
+                })) {
+                    in_use = true;
+                    break;
+                }
+            }
+            if in_use {
+                continue;
+            }
+            self.client.remove_volume(name, None::<RemoveVolumeOptions>)
+                .await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
+        }
+        Ok(())
+    }
 
     /// Remove a candidate whose installation did not reach a verified running state.
     /// If Docker cannot remove it, surface a recovery failure instead of hiding an orphan.
