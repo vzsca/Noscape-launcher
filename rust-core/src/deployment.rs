@@ -112,6 +112,16 @@ mod tests {
     }
 
     #[test]
+    fn bot_locks_are_non_blocking_and_scoped_per_bot() {
+        let first = try_lock_bot("sample-bot").expect("first operation lock");
+        assert_eq!(try_lock_bot("sample-bot").unwrap_err(), DeploymentError::OperationInProgress);
+        let other = try_lock_bot("another-bot").expect("different bot can proceed");
+        drop(other);
+        drop(first);
+        assert!(try_lock_bot("sample-bot").is_ok());
+    }
+
+    #[test]
     fn validates_required_values_and_applies_defaults() {
         let supplied = HashMap::from([("BOT_TOKEN".into(), "runtime-secret".into())]);
         let result = validate_environment(&manifest(), &supplied).unwrap();
