@@ -242,6 +242,17 @@ fn manifest_for_release(
     version: &str,
     releases: &[ReleaseInfo],
 ) -> Result<BotManifest, ApiError> {
+    static RELEASE_VERSION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let version_pattern = RELEASE_VERSION.get_or_init(|| {
+        regex::Regex::new(r"^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$")
+            .expect("constant release version regex")
+    });
+    if !version_pattern.is_match(version) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Version must use the supported semantic version format",
+        ));
+    }
     if !releases.iter().any(|release| release.version == version && !release.prerelease) {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
@@ -680,6 +691,13 @@ mod tests {
     }
 
     #[test]
+    fn install_request_rejects_unknown_fields_like_python_api() {
+        assert!(serde_json::from_str::<super::InstallRequest>(
+            r#"{"environment":{},"unexpected":true}"#
+        ).is_err());
+    }
+
+    #[test]
     fn update_request_requires_a_version_and_rejects_unknown_fields() {
         let request: super::UpdateRequest = serde_json::from_str(
             r#"{"version":"2.0.0","environment":{"TOKEN":"value"}}"#
@@ -732,6 +750,10 @@ mod tests {
 
         assert!(super::manifest_for_release(&manifest, "2.0.0-beta.1", &releases).is_err());
         assert!(super::manifest_for_release(&manifest, "9.9.9", &releases).is_err());
+
+        let invalid_format = super::manifest_for_release(&manifest, "v2", &releases)
+            .expect_err("malformed versions must be rejected");
+        assert_eq!(invalid_format.status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[test]
