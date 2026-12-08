@@ -535,10 +535,11 @@ async fn rollback_bot(
             DeploymentIdentity { container_id: &current.container_id, version: &current.version, image_digest: &current.image_digest },
         ).await {
             tracing::error!(error = %recovery_error, bot_id = %bot_id, "Rollback recovery failed");
+            return Err(ApiError::from_docker(DockerRuntimeError::RecoveryFailed));
         }
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Rollback state could not be saved; recovery was attempted",
+            "Rollback state could not be saved; the previous deployment was restored",
         ));
     }
     Ok(Json(result.into()))
