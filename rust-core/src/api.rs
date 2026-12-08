@@ -560,7 +560,8 @@ impl IntoResponse for ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::load_manifests;
+    use super::{load_manifests, manifest_for_release, BotInstallResponse, UpdateRequest};
+    use crate::{manifest::BotManifest, releases::ReleaseInfo};
     use std::fs;
     use tempfile::tempdir;
 
