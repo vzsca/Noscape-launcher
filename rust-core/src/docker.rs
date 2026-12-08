@@ -340,8 +340,10 @@ impl DockerRuntime {
             })).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
             let mut in_use = false;
             for container in containers {
+                let container_id = container.id.as_deref()
+                    .ok_or(DockerRuntimeError::RecoveryFailed)?;
                 let inspected = self.client.inspect_container(
-                    &container.id, None::<InspectContainerOptions>,
+                    container_id, None::<InspectContainerOptions>,
                 ).await.map_err(|_| DockerRuntimeError::RecoveryFailed)?;
                 let container_json = serde_json::to_value(inspected)
                     .map_err(|_| DockerRuntimeError::RecoveryFailed)?;
