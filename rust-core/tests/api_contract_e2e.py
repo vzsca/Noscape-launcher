@@ -193,6 +193,10 @@ def main() -> None:
                 ),
             ]
 
+            # Compare full JSON payloads for deterministic successful responses.
+            # Health version strings are independently compiled package versions,
+            # so compare stable fields and assert both version fields exist.
+            payload_cases = {"catalogue", "get bot", "history", "container listing"}
             mismatches = []
             for name, method, path, payload, expected in cases:
                 py_status, py_body = request(python_base, path, method, payload)
@@ -203,6 +207,23 @@ def main() -> None:
                         "expected": expected,
                         "python": py_status,
                         "rust": rs_status,
+                        "python_body": py_body,
+                        "rust_body": rs_body,
+                    })
+                    continue
+
+                if name == "health":
+                    py_stable = {key: value for key, value in py_body.items() if key != "version"}
+                    rs_stable = {key: value for key, value in rs_body.items() if key != "version"}
+                    if py_stable != rs_stable or not py_body.get("version") or not rs_body.get("version"):
+                        mismatches.append({
+                            "case": name,
+                            "python_body": py_body,
+                            "rust_body": rs_body,
+                        })
+                elif name in payload_cases and py_body != rs_body:
+                    mismatches.append({
+                        "case": name,
                         "python_body": py_body,
                         "rust_body": rs_body,
                     })
