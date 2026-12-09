@@ -207,7 +207,7 @@ class BotDeploymentService:
         # but never remove them or their volumes automatically.
         try:
             unrecorded = self.client.containers.list(
-                all=True, filters={"label": f"{MANAGED_LABEL}=true"}
+                all=True, filters={"label": [f"{MANAGED_LABEL}=true"]}
             )
             for container in unrecorded:
                 labels = getattr(container, "labels", None) or (
