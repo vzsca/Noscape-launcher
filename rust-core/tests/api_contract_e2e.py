@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from threading import Thread
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -17,6 +19,64 @@ from pathlib import Path
 
 BOT_ID = "noscape-contract-e2e"
 RUST_BINARY = os.environ["NOSCAPE_RUST_CORE_BINARY"]
+
+
+
+RELEASE_FIXTURE = [
+    {
+        "tag_name": "v1.2.4",
+        "name": "Current stable",
+        "body": "Current installed release.",
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-01-01T00:00:00Z",
+        "html_url": f"https://github.com/vzsca/{BOT_ID}/releases/tag/v1.2.4",
+    },
+    {
+        "tag_name": "v1.3.0",
+        "name": "Next stable",
+        "body": "Stable release with fixes.",
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-02-01T00:00:00Z",
+        "html_url": f"https://github.com/vzsca/{BOT_ID}/releases/tag/v1.3.0",
+    },
+    {
+        "tag_name": "v1.4.0-rc.1",
+        "name": "Release candidate",
+        "body": "Pre-release candidate.",
+        "draft": False,
+        "prerelease": True,
+        "published_at": "2026-03-01T00:00:00Z",
+        "html_url": f"https://github.com/vzsca/{BOT_ID}/releases/tag/v1.4.0-rc.1",
+    },
+    {
+        "tag_name": "v9.0.0",
+        "name": "Unpublished draft",
+        "body": "Must never be exposed.",
+        "draft": True,
+        "prerelease": False,
+        "published_at": None,
+        "html_url": f"https://github.com/vzsca/{BOT_ID}/releases/tag/v9.0.0",
+    },
+]
+
+
+class ReleaseFixtureHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != f"/repos/vzsca/{BOT_ID}/releases?per_page=100":
+            self.send_error(404)
+            return
+        body = json.dumps(RELEASE_FIXTURE).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, _format, *_args):
+        return
+
 
 
 def free_port() -> int:
@@ -154,8 +214,14 @@ def main() -> None:
             json.dumps(last_by_filename), encoding="utf-8"
         )
 
+        release_server = ThreadingHTTPServer(("127.0.0.1", 0), ReleaseFixtureHandler)
+        release_thread = Thread(target=release_server.serve_forever, daemon=True)
+        release_thread.start()
+        release_api_base = f"http://127.0.0.1:{release_server.server_port}"
+
         base_env = os.environ.copy()
         base_env.update({
+            "NOSCAPE_GITHUB_API_BASE": release_api_base,
             "NOSCAPE_HOST": "127.0.0.1",
             "NOSCAPE_MANIFEST_DIR": str(manifests),
             "NOSCAPE_LOG_LEVEL": "warning",
@@ -351,6 +417,40 @@ def main() -> None:
             if mismatches:
                 raise AssertionError(json.dumps(mismatches, indent=2))
 
+            # Exercise successful Releases responses through both real HTTP APIs.
+            # The shared loopback fixture keeps the contract deterministic and offline.
+            for name, query, expected_versions in (
+                (
+                    "stable releases",
+                    "",
+                    ["1.3.0", "1.2.4"],
+                ),
+                (
+                    "stable and prerelease releases",
+                    "?include_prereleases=true",
+                    ["1.4.0-rc.1", "1.3.0", "1.2.4"],
+                ),
+            ):
+                path = f"/api/v1/bots/{BOT_ID}/releases{query}"
+                py_status, py_body = request(python_base, path)
+                rs_status, rs_body = request(rust_base, path)
+                if (
+                    py_status != 200
+                    or rs_status != 200
+                    or py_body != rs_body
+                    or [item.get("version") for item in py_body or []] != expected_versions
+                ):
+                    mismatches.append({
+                        "case": name,
+                        "expected_versions": expected_versions,
+                        "python_status": py_status,
+                        "rust_status": rs_status,
+                        "python_body": py_body,
+                        "rust_body": rs_body,
+                    })
+            if mismatches:
+                raise AssertionError(json.dumps(mismatches, indent=2))
+
             # A current deployment without retained history must produce the
             # same rollback conflict payload in both implementations.
             for database in (root / "python.db", root / "rust.db"):
@@ -380,6 +480,9 @@ def main() -> None:
         finally:
             stop_process(python_core)
             stop_process(rust_core)
+            release_server.shutdown()
+            release_server.server_close()
+            release_thread.join(timeout=5)
             for process in (python_core, rust_core):
                 if process.stdout:
                     output = process.stdout.read()
