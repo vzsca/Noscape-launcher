@@ -243,6 +243,18 @@ impl DeploymentStore {
         row.map(DeploymentRecord::try_from).transpose()
     }
 
+    /// Return every authoritative current deployment for startup reconciliation.
+    pub async fn list_current(&self) -> Result<Vec<DeploymentRecord>, StoreError> {
+        let rows = sqlx::query_as::<_, CurrentRow>(
+            "SELECT bot_id, container_id, container_name, version, image, image_digest,
+                    volume_names_json, status, deployed_at
+             FROM deployments ORDER BY bot_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(DeploymentRecord::try_from).collect()
+    }
+
     pub async fn get_previous(
         &self,
         bot_id: &str,
