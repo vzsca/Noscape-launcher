@@ -307,9 +307,9 @@ async fn install_bot(
     Path(bot_id): Path<String>,
     Json(request): Json<InstallRequest>,
 ) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -434,9 +434,9 @@ async fn update_bot(
     Path(bot_id): Path<String>,
     Json(request): Json<UpdateRequest>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     validate_release_version(&request.version)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
@@ -477,9 +477,9 @@ async fn update_bot_configuration(
             "Provide at least one configuration value to change",
         ));
     }
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let mut manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -506,9 +506,9 @@ async fn rollback_bot(
     State(state): State<AppState>,
     Path(bot_id): Path<String>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -583,9 +583,9 @@ async fn start_container(
 ) -> Result<Json<ContainerAction>, ApiError> {
     let bot_id = state.docker.managed_bot_id(&container_id).await
         .map_err(ApiError::from_docker)?;
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     state.docker.act(&container_id, "start").await.map(Json).map_err(ApiError::from_docker)
 }
 
@@ -595,9 +595,9 @@ async fn stop_container(
 ) -> Result<Json<ContainerAction>, ApiError> {
     let bot_id = state.docker.managed_bot_id(&container_id).await
         .map_err(ApiError::from_docker)?;
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     state.docker.act(&container_id, "stop").await.map(Json).map_err(ApiError::from_docker)
 }
 
@@ -607,9 +607,9 @@ async fn restart_container(
 ) -> Result<Json<ContainerAction>, ApiError> {
     let bot_id = state.docker.managed_bot_id(&container_id).await
         .map_err(ApiError::from_docker)?;
-    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(ApiError::from_deployment)?;
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     state.docker.act(&container_id, "restart").await.map(Json).map_err(ApiError::from_docker)
 }
 
@@ -645,6 +645,16 @@ struct ApiError {
 impl ApiError {
     fn new(status: StatusCode, detail: impl Into<String>) -> Self {
         Self { status, detail: detail.into() }
+    }
+
+    fn from_deployment_for_bot(error: DeploymentError, bot_id: &str) -> Self {
+        match error {
+            DeploymentError::OperationInProgress => Self::new(
+                StatusCode::CONFLICT,
+                format!("Bot operation already in progress: {bot_id}"),
+            ),
+            other => Self::from_deployment(other),
+        }
     }
 
     fn from_deployment(error: DeploymentError) -> Self {
@@ -884,6 +894,26 @@ mod tests {
         let error = super::validate_core_compatibility(&manifest).unwrap_err();
         assert_eq!(error.status, StatusCode::CONFLICT);
         assert!(error.detail.contains("requires Noscape Core 99.0.0"));
+    }
+
+    #[test]
+    fn operation_lock_conflict_matches_python_error_payload() {
+        let error = super::ApiError::from_deployment_for_bot(
+            crate::deployment::DeploymentError::OperationInProgress,
+            "sample-bot",
+        );
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.detail, "Bot operation already in progress: sample-bot");
+    }
+
+    #[test]
+    fn non_conflict_deployment_errors_keep_their_existing_mapping() {
+        let error = super::ApiError::from_deployment_for_bot(
+            crate::deployment::DeploymentError::LockUnavailable,
+            "sample-bot",
+        );
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(error.detail, "Bot operation locking is unavailable");
     }
 
     #[test]
