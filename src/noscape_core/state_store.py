@@ -197,12 +197,23 @@ class DeploymentStore:
         shutil.copy2(source, staged)
         verify(staged)
         if database.exists():
+            # The Core must be stopped. Checkpoint pending WAL pages before
+            # preserving the active file; if it is corrupt, preserve raw sidecars too.
+            try:
+                with sqlite3.connect(database, timeout=5.0) as active:
+                    active.execute("PRAGMA wal_checkpoint(FULL)")
+            except sqlite3.DatabaseError:
+                pass
             shutil.copy2(database, safety_copy)
-        # This command must run with the Core stopped; remove stale WAL sidecars
-        # only after the replacement file has been fully validated.
-        os.replace(staged, database)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{database}{suffix}")
+                if sidecar.exists():
+                    shutil.copy2(sidecar, Path(f"{safety_copy}{suffix}"))
+        # Remove sidecars before the new database takes the active filename so
+        # SQLite cannot replay the old database's WAL against the restored file.
         for suffix in ("-wal", "-shm"):
             Path(f"{database}{suffix}").unlink(missing_ok=True)
+        os.replace(staged, database)
         return {
             "database": str(database),
             "restored_from": source.name,
