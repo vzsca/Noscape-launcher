@@ -207,3 +207,21 @@ def test_restore_rejects_path_traversal_and_unknown_backups(tmp_path):
         DeploymentStore.restore_backup(database, "../outside.sqlite3")
     with pytest.raises(FileNotFoundError):
         DeploymentStore.restore_backup(database, "missing.sqlite3")
+
+
+
+def test_backup_listing_excludes_integral_but_incomplete_sqlite_files(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "noscape.db"
+    DeploymentStore(database)
+    archive_dir = tmp_path / "noscape.db.backups"
+    archive_dir.mkdir()
+    incomplete = archive_dir / "incomplete.sqlite3"
+    with sqlite3.connect(incomplete) as connection:
+        connection.execute("CREATE TABLE unrelated (value TEXT)")
+
+    assert all(
+        item["name"] != "incomplete.sqlite3"
+        for item in DeploymentStore.list_backups(database)
+    )
