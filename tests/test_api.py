@@ -218,11 +218,16 @@ def test_configuration_update_keeps_installed_release_when_catalogue_is_older(tm
     )
 
     class CapturingDeploymentService(FakeDeploymentService):
-        def update(self, target_manifest, environment):
-            assert target_manifest.version == "2.0.0"
-            assert target_manifest.image == "ghcr.io/vzsca/sample-bot:2.0.0"
+        def update_configuration(self, target_manifest, environment):
+            current = store.get_current(target_manifest.bot_id)
+            assert current is not None
+            installed_manifest = target_manifest.model_copy(
+                update={"version": current["version"], "image": current["image"]}
+            )
+            assert installed_manifest.version == "2.0.0"
+            assert installed_manifest.image == "ghcr.io/vzsca/sample-bot:2.0.0"
             assert environment == {"OWNER_ID": "new-owner"}
-            return self._result(target_manifest.bot_id, target_manifest.version)
+            return self._result(installed_manifest.bot_id, installed_manifest.version)
 
     app = create_app(
         lambda: FakeRuntime(),
