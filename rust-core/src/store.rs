@@ -1,6 +1,6 @@
 use serde::Serialize;
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     FromRow, SqlitePool,
 };
 use std::{fs, path::Path, str::FromStr};
@@ -194,7 +194,6 @@ impl DeploymentStore {
             SqliteConnectOptions::new()
                 .filename(database_path)
                 .create_if_missing(true)
-                .journal_mode(SqliteJournalMode::Wal)
         };
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -202,6 +201,9 @@ impl DeploymentStore {
             .await?;
 
         Self::verify_and_backup(&pool, database_path).await?;
+        let _journal_mode = sqlx::query_scalar::<_, String>("PRAGMA journal_mode = WAL")
+            .fetch_one(&pool)
+            .await?;
         let schema_version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
             .fetch_one(&pool)
             .await?;
