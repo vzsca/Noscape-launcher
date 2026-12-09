@@ -15,7 +15,12 @@ class DeploymentStore:
     """Persist current deployments and an append-only deployment history."""
 
     def __init__(self, database_path: str | Path) -> None:
-        self.database_path = str(database_path)
+        raw_database_path = str(database_path)
+        self.database_path = (
+            raw_database_path
+            if raw_database_path == ":memory:"
+            else str(Path(raw_database_path).expanduser())
+        )
         self._memory_lock = threading.RLock()
         self._memory_connection: sqlite3.Connection | None = None
         if self.database_path == ":memory:":
