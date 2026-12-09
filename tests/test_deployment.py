@@ -7,6 +7,7 @@ from noscape_core.deployment import (
     BotDeploymentService,
     InvalidBotConfiguration,
     BotOperationInProgress,
+    DockerOperationFailed,
     _bot_operation,
 )
 from noscape_core.manifest import BotManifest
@@ -680,3 +681,79 @@ def test_bot_operation_lock_is_shared_between_service_instances(tmp_path):
     with _bot_operation("sample-bot", store):
         pass
 
+
+
+class FakeReconcileContainer:
+    def __init__(self, container_id, version, digest, state):
+        self.id = container_id
+        self.name = f"noscape-sample-bot-{container_id}"
+        self.labels = {
+            "io.noscape.managed": "true",
+            "io.noscape.bot-id": "sample-bot",
+            "io.noscape.bot-version": version,
+            "io.noscape.image-digest": digest,
+        }
+        self.attrs = {"Config": {"Labels": self.labels}, "State": {"Status": state}}
+
+    def reload(self):
+        return None
+
+    def start(self):
+        self.attrs["State"]["Status"] = "running"
+
+    def stop(self, timeout=10):
+        self.attrs["State"]["Status"] = "exited"
+
+
+class FakeReconcileContainers:
+    def __init__(self, containers):
+        self.items = {container.id: container for container in containers}
+
+    def list(self, **kwargs):
+        return list(self.items.values())
+
+    def get(self, container_id):
+        return self.items[container_id]
+
+
+def test_startup_reconciliation_stops_uncommitted_candidate_and_restores_committed():
+    committed = FakeReconcileContainer("committed", "1.0.0", "sha256:committed", "exited")
+    candidate = FakeReconcileContainer("candidate", "2.0.0", "sha256:candidate", "running")
+    store = SimpleNamespace(
+        database_path=":memory:",
+        list_current=lambda: [{
+            "bot_id": "sample-bot",
+            "container_id": "committed",
+            "container_name": committed.name,
+            "version": "1.0.0",
+            "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+            "image_digest": "sha256:committed",
+            "volume_names": [],
+        }],
+    )
+    docker = SimpleNamespace(containers=FakeReconcileContainers([committed, candidate]))
+
+    result = BotDeploymentService(docker, store).reconcile_startup()
+
+    assert result == {"bots": 1, "stopped_uncommitted": 1, "restarted_committed": 1}
+    assert candidate.attrs["State"]["Status"] == "exited"
+    assert committed.attrs["State"]["Status"] == "running"
+
+
+def test_startup_reconciliation_fails_closed_when_committed_container_is_missing():
+    store = SimpleNamespace(
+        database_path=":memory:",
+        list_current=lambda: [{
+            "bot_id": "sample-bot",
+            "container_id": "missing",
+            "container_name": "noscape-sample-bot",
+            "version": "1.0.0",
+            "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+            "image_digest": "sha256:committed",
+            "volume_names": [],
+        }],
+    )
+    docker = SimpleNamespace(containers=FakeReconcileContainers([]))
+
+    with pytest.raises(DockerOperationFailed, match="ownership|missing|not found"):
+        BotDeploymentService(docker, store).reconcile_startup()
