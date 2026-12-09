@@ -3,7 +3,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     FromRow, SqlitePool,
 };
-use std::str::FromStr;
+use std::{fs, path::Path, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -12,6 +12,12 @@ pub enum StoreError {
     Sqlx(#[from] sqlx::Error),
     #[error("Stored volume metadata is invalid")]
     InvalidVolumeNames(#[from] serde_json::Error),
+    #[error("SQLite integrity check failed: {0}")]
+    IntegrityCheckFailed(String),
+    #[error("Database schema version {0} is newer than supported version 1")]
+    UnsupportedSchemaVersion(i64),
+    #[error("SQLite backup failed: {0}")]
+    BackupFailed(String),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +132,61 @@ pub struct DeploymentWrite<'a> {
 }
 
 impl DeploymentStore {
+    async fn verify_and_backup(pool: &SqlitePool, database_path: &str) -> Result<(), StoreError> {
+        if database_path == ":memory:" {
+            return Ok(());
+        }
+        let database = Path::new(database_path);
+        if !database.is_file() || database.metadata()
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?.len() == 0
+        {
+            return Ok(());
+        }
+
+        let integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(pool)
+            .await
+            .map_err(|error| StoreError::IntegrityCheckFailed(error.to_string()))?;
+        if integrity != "ok" {
+            return Err(StoreError::IntegrityCheckFailed(integrity));
+        }
+
+        let temporary_backup = format!("{database_path}.backup.tmp");
+        let backup_path = format!("{database_path}.backup");
+        if Path::new(&temporary_backup).exists() {
+            fs::remove_file(&temporary_backup)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        let escaped_path = temporary_backup.replace('\'', "''");
+        sqlx::query(&format!("VACUUM INTO '{escaped_path}'"))
+            .execute(pool)
+            .await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+
+        let backup_options = SqliteConnectOptions::new()
+            .filename(&temporary_backup)
+            .read_only(true);
+        let backup_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(backup_options)
+            .await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        let backup_integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&backup_pool)
+            .await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        backup_pool.close().await;
+        if backup_integrity != "ok" {
+            let _ = fs::remove_file(&temporary_backup);
+            return Err(StoreError::IntegrityCheckFailed(
+                "new backup did not pass integrity_check".to_owned(),
+            ));
+        }
+        fs::rename(&temporary_backup, &backup_path)
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        Ok(())
+    }
+
     pub async fn connect(database_path: &str) -> Result<Self, StoreError> {
         let options = if database_path == ":memory:" {
             SqliteConnectOptions::from_str("sqlite::memory:")?
@@ -139,6 +200,14 @@ impl DeploymentStore {
             .max_connections(1)
             .connect_with(options)
             .await?;
+
+        Self::verify_and_backup(&pool, database_path).await?;
+        let schema_version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await?;
+        if schema_version > 1 {
+            return Err(StoreError::UnsupportedSchemaVersion(schema_version));
+        }
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS deployments (
@@ -165,6 +234,10 @@ impl DeploymentStore {
         )
         .execute(&pool)
         .await?;
+
+        sqlx::query("PRAGMA user_version = 1")
+            .execute(&pool)
+            .await?;
 
         Ok(Self { pool })
     }
