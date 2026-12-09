@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -46,12 +45,13 @@ class BotVolume(BaseModel):
     @field_validator("target")
     @classmethod
     def validate_target(cls, value: str) -> str:
-        path = PurePosixPath(value)
         forbidden = ("/proc", "/sys", "/dev", "/run", "/var/run", "/etc")
+        components = value.split("/")
         if (
-            not path.is_absolute()
+            not value.startswith("/")
             or value == "/"
-            or ".." in path.parts
+            or "\\" in value
+            or any(component in ("", ".", "..") for component in components[1:])
             or any(value == root or value.startswith(f"{root}/") for root in forbidden)
         ):
             raise ValueError("Volume target must be a safe absolute container path")
