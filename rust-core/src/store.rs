@@ -284,25 +284,63 @@ impl DeploymentStore {
             .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
         Self::verify_backup_file(&staged).await?;
         if database.exists() {
-            // The caller must stop Core first. Checkpoint pending WAL pages where
-            // possible, then preserve the database and any remaining sidecars.
-            if let Ok(pool) = SqlitePoolOptions::new().max_connections(1)
+            // The caller must stop Core first. A busy/failed checkpoint is fatal:
+            // never discard WAL files unless every committed page is in the DB.
+            let active_pool = SqlitePoolOptions::new().max_connections(1)
                 .connect_with(SqliteConnectOptions::new().filename(&database))
                 .await
-            {
-                let _ = sqlx::query("PRAGMA wal_checkpoint(FULL)").execute(&pool).await;
-                pool.close().await;
-            }
-            fs::copy(&database, &safety_copy)
                 .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
-            for suffix in ["-wal", "-shm"] {
-                let sidecar = PathBuf::from(format!("{database_path}{suffix}"));
-                if sidecar.exists() {
-                    fs::copy(
-                        &sidecar,
-                        PathBuf::from(format!("{}{suffix}", safety_copy.to_string_lossy())),
-                    ).map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            let checkpoint = sqlx::query_as::<_, (i64, i64, i64)>(
+                "PRAGMA wal_checkpoint(FULL)"
+            ).fetch_one(&active_pool).await
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            if checkpoint.0 != 0 {
+                active_pool.close().await;
+                return Err(StoreError::BackupFailed(
+                    "active database WAL checkpoint is busy; stop all Core processes and retry".to_owned()
+                ));
+            }
+            let active_integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                .fetch_one(&active_pool).await
+                .map_err(|error| StoreError::IntegrityCheckFailed(error.to_string()))?;
+            if active_integrity != "ok" {
+                active_pool.close().await;
+                return Err(StoreError::IntegrityCheckFailed(
+                    "active database is corrupt; refusing to replace it".to_owned()
+                ));
+            }
+
+            // VACUUM INTO captures a consistent SQLite snapshot. Copying the main
+            // file alone can omit committed pages that were still in the WAL.
+            let safety_tmp = PathBuf::from(format!("{database_path}.pre-restore.tmp"));
+            if safety_tmp.exists() {
+                fs::remove_file(&safety_tmp)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+            let escaped = safety_tmp.to_string_lossy().replace('\'', "''");
+            sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+                .execute(&active_pool).await
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            active_pool.close().await;
+            Self::verify_backup_file(&safety_tmp).await?;
+            let previous_safety = PathBuf::from(format!("{database_path}.pre-restore.previous"));
+            if previous_safety.exists() {
+                fs::remove_file(&previous_safety)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+            if safety_copy.exists() {
+                fs::rename(&safety_copy, &previous_safety)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+            if let Err(error) = fs::rename(&safety_tmp, &safety_copy) {
+                if previous_safety.exists() {
+                    let _ = fs::rename(&previous_safety, &safety_copy);
                 }
+                return Err(StoreError::BackupFailed(error.to_string()));
+            }
+            if previous_safety.exists() {
+                fs::remove_file(&previous_safety)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
             }
         }
         // Never allow the previous database's WAL to be replayed against the
@@ -418,7 +456,34 @@ impl DeploymentStore {
         Ok(())
     }
 
+    fn recover_interrupted_restore(database_path: &str) -> Result<(), StoreError> {
+        if database_path == ":memory:" {
+            return Ok(());
+        }
+        let database = PathBuf::from(database_path);
+        let displaced = PathBuf::from(format!("{database_path}.restore.old"));
+        if !database.exists() && displaced.exists() {
+            // A crash after moving the old DB aside but before promoting the
+            // staged backup must restore the old DB before SQLite can create
+            // an empty file at the active path.
+            fs::rename(&displaced, &database)
+                .map_err(|error| StoreError::BackupFailed(format!(
+                    "could not recover interrupted restore: {error}"
+                )))?;
+            let safety_copy = PathBuf::from(format!("{database_path}.pre-restore"));
+            for suffix in ["-wal", "-shm"] {
+                let saved = PathBuf::from(format!("{}{suffix}", safety_copy.to_string_lossy()));
+                if saved.exists() {
+                    fs::copy(saved, PathBuf::from(format!("{database_path}{suffix}")))
+                        .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn connect(database_path: &str) -> Result<Self, StoreError> {
+        Self::recover_interrupted_restore(database_path)?;
         let options = if database_path == ":memory:" {
             SqliteConnectOptions::from_str("sqlite::memory:")?
         } else {
