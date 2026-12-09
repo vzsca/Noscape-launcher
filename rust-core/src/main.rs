@@ -12,7 +12,7 @@ use api::AppState;
 use docker::ManagedBotContainer;
 use deployment::{try_lock_bot, try_lock_bot_file};
 use config::Settings;
-use std::{net::SocketAddr, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::HashSet, net::SocketAddr, path::{Path, PathBuf}, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
@@ -52,6 +52,8 @@ async fn reconcile_startup(
     lock_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let deployments = store.list_current().await?;
+    let committed_bot_ids: HashSet<String> = deployments.iter()
+        .map(|deployment| deployment.bot_id.clone()).collect();
     for deployment in deployments {
         let _process_lock = try_lock_bot(&deployment.bot_id)?;
         let _shared_lock = try_lock_bot_file(lock_dir, &deployment.bot_id)?;
@@ -81,6 +83,20 @@ async fn reconcile_startup(
             container_id = %deployment.container_id,
             "Deployment state reconciled from SQLite"
         );
+    }
+
+    // An install interrupted before its SQLite commit has no authoritative
+    // deployment row. Stop such managed containers without deleting them or
+    // touching their volumes; they require an explicit reinstall/recovery.
+    for container in docker.list_all_managed_containers().await? {
+        if !committed_bot_ids.contains(&container.bot_id) {
+            tracing::warn!(
+                bot_id = %container.bot_id,
+                container_id = %container.id,
+                "Stopping an unrecorded managed container; preserving container and volumes for manual recovery"
+            );
+            docker.ensure_container_running(&container.id, false).await?;
+        }
     }
     Ok(())
 }
@@ -161,6 +177,7 @@ mod reconciliation_tests {
 
     fn container(id: &str, version: &str, digest: &str, state: &str) -> ManagedBotContainer {
         ManagedBotContainer {
+            bot_id: "sample-bot".into(),
             id: id.into(),
             version: version.into(),
             image_digest: digest.into(),
