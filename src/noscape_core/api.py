@@ -57,12 +57,30 @@ def create_app(
         version=__version__,
         summary="Local control API for Noscape-managed Docker containers.",
     )
+    reconcile_default_runtime = (
+        runtime_factory is DockerRuntime
+        and deployment_factory is None
+        and state_store_factory is None
+    )
     app.state.runtime_factory = runtime_factory
     app.state.registry_factory = registry_factory
     app.state.release_client_factory = release_client_factory
     app.state.state_store_factory = state_store_factory or (
         lambda: DeploymentStore(Settings.from_env().state_db)
     )
+
+    if reconcile_default_runtime:
+        @app.on_event("startup")
+        def reconcile_persisted_deployments() -> None:
+            store = app.state.state_store_factory()
+            if not store.list_current():
+                return
+            docker_runtime = app.state.runtime_factory()
+            app.state.runtime = docker_runtime
+            summary = BotDeploymentService(
+                docker_runtime._get_client(), store
+            ).reconcile_startup()
+            app.state.startup_reconciliation = summary
 
     def runtime(request: Request) -> DockerRuntime:
         instance = getattr(request.app.state, "runtime", None)
