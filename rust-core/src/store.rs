@@ -284,8 +284,37 @@ impl DeploymentStore {
             .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
         Self::verify_backup_file(&staged).await?;
         if database.exists() {
+            // The caller must stop Core first. Checkpoint pending WAL pages where
+            // possible, then preserve the database and any remaining sidecars.
+            if let Ok(pool) = SqlitePoolOptions::new().max_connections(1)
+                .connect_with(SqliteConnectOptions::new().filename(&database))
+                .await
+            {
+                let _ = sqlx::query("PRAGMA wal_checkpoint(FULL)").execute(&pool).await;
+                pool.close().await;
+            }
             fs::copy(&database, &safety_copy)
                 .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = PathBuf::from(format!("{database_path}{suffix}"));
+                if sidecar.exists() {
+                    fs::copy(
+                        &sidecar,
+                        PathBuf::from(format!("{}{suffix}", safety_copy.to_string_lossy())),
+                    ).map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+                }
+            }
+        }
+        // Never allow the previous database's WAL to be replayed against the
+        // restored database file.
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{database_path}{suffix}"));
+            if sidecar.exists() {
+                fs::remove_file(sidecar)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+        }
+        if database.exists() {
             if displaced.exists() {
                 fs::remove_file(&displaced)
                     .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
@@ -296,19 +325,18 @@ impl DeploymentStore {
         if let Err(error) = fs::rename(&staged, &database) {
             if displaced.exists() {
                 let _ = fs::rename(&displaced, &database);
+                for suffix in ["-wal", "-shm"] {
+                    let saved = PathBuf::from(format!("{}{suffix}", safety_copy.to_string_lossy()));
+                    if saved.exists() {
+                        let _ = fs::copy(saved, PathBuf::from(format!("{database_path}{suffix}")));
+                    }
+                }
             }
             return Err(StoreError::BackupFailed(error.to_string()));
         }
         if displaced.exists() {
             fs::remove_file(&displaced)
                 .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
-        }
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = PathBuf::from(format!("{database_path}{suffix}"));
-            if sidecar.exists() {
-                fs::remove_file(sidecar)
-                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
-            }
         }
         Ok(())
     }
