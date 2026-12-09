@@ -278,7 +278,7 @@ def test_restore_refuses_corrupt_active_database_and_preserves_it(tmp_path):
     original_backup = backup.read_bytes()
     database.write_bytes(b"corrupt-active-database")
 
-    with pytest.raises(DatabaseIntegrityError, match="Active database"):
+    with pytest.raises(DatabaseIntegrityError, match="active database"):
         DeploymentStore.restore_backup(database, backup.name)
 
     assert database.read_bytes() == b"corrupt-active-database"
