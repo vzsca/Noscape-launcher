@@ -307,9 +307,8 @@ async fn install_bot(
     Path(bot_id): Path<String>,
     Json(request): Json<InstallRequest>,
 ) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
-    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
-    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
-        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
+    // Match Python Core's validation precedence: an unavailable release is
+    // reported before checking whether another operation currently holds the lock.
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -320,6 +319,9 @@ async fn install_bot(
             manifest.availability_note.as_deref().unwrap_or("Bot release is not available"),
         ));
     }
+    let _operation = try_lock_bot(&bot_id).map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(|error| ApiError::from_deployment_for_bot(error, &bot_id))?;
     validate_core_compatibility(&manifest)?;
     let environment = validate_environment(&manifest, &request.environment)
         .map_err(ApiError::from_deployment)?;
