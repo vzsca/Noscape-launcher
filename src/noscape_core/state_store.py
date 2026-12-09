@@ -212,20 +212,37 @@ class DeploymentStore:
         shutil.copy2(source, staged)
         verify(staged)
         if database.exists():
-            # The Core must be stopped. Checkpoint pending WAL pages before
-            # preserving the active file; if it is corrupt, preserve raw sidecars too.
+            # The Core must be stopped. Never continue if a WAL checkpoint cannot
+            # complete: deleting sidecars in that state could discard committed data.
             try:
                 with sqlite3.connect(database, timeout=5.0) as active:
-                    active.execute("PRAGMA wal_checkpoint(FULL)")
-            except sqlite3.DatabaseError:
-                pass
-            shutil.copy2(database, safety_copy)
-            for suffix in ("-wal", "-shm"):
-                sidecar = Path(f"{database}{suffix}")
-                if sidecar.exists():
-                    shutil.copy2(sidecar, Path(f"{safety_copy}{suffix}"))
-        # Remove sidecars before the new database takes the active filename so
-        # SQLite cannot replay the old database's WAL against the restored file.
+                    checkpoint = active.execute("PRAGMA wal_checkpoint(FULL)").fetchone()
+                    if checkpoint and checkpoint[0] != 0:
+                        raise DatabaseIntegrityError(
+                            "Active database WAL checkpoint is busy; stop all Core "
+                            "processes and retry restoration"
+                        )
+                    active_result = active.execute("PRAGMA integrity_check").fetchone()
+                    if not active_result or active_result[0] != "ok":
+                        raise DatabaseIntegrityError(
+                            "Active database failed integrity_check; refusing to replace it"
+                        )
+                    # SQLite's backup API captures a consistent snapshot, including
+                    # committed WAL content, instead of copying a possibly stale main file.
+                    with sqlite3.connect(safety_copy, timeout=5.0) as safety:
+                        active.backup(safety)
+                        safety_result = safety.execute("PRAGMA integrity_check").fetchone()
+                        if not safety_result or safety_result[0] != "ok":
+                            raise DatabaseIntegrityError(
+                                "Pre-restore safety snapshot failed integrity_check"
+                            )
+            except sqlite3.DatabaseError as exc:
+                raise DatabaseIntegrityError(
+                    "Could not safely checkpoint and preserve the active database; "
+                    "restoration was not applied"
+                ) from exc
+        # The replacement is atomic on the same filesystem. Only remove old WAL
+        # sidecars after a successful checkpoint and verified safety snapshot.
         for suffix in ("-wal", "-shm"):
             Path(f"{database}{suffix}").unlink(missing_ok=True)
         os.replace(staged, database)
