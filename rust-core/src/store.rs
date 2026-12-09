@@ -455,6 +455,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reopening_database_creates_verified_backup() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let database_path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(database_path)
+            .await
+            .expect("initialize store");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot",
+            container_id: "container-1",
+            container_name: "noscape-sample-bot",
+            version: "1.2.3",
+            image: "ghcr.io/vzsca/sample-bot:1.2.3",
+            image_digest: "sha256:abc123",
+            volume_names: &[],
+            status: "running",
+            action: "install",
+        }).await.expect("record deployment");
+        drop(store);
+
+        let reopened = DeploymentStore::connect(database_path)
+            .await
+            .expect("reopen store and create backup");
+        assert_eq!(
+            reopened.get_current("sample-bot").await
+                .expect("read deployment").expect("deployment exists").version,
+            "1.2.3"
+        );
+        let backup_path = format!("{database_path}.backup");
+        assert!(Path::new(&backup_path).is_file());
+        let backup = DeploymentStore::connect(&backup_path)
+            .await
+            .expect("open verified backup");
+        assert_eq!(
+            backup.get_current("sample-bot").await
+                .expect("read backup").expect("backup has deployment").version,
+            "1.2.3"
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_database_fails_closed() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("corrupt.db");
+        std::fs::write(&database, b"not a sqlite database")
+            .expect("write corrupt database");
+        let error = DeploymentStore::connect(database.to_str().expect("database path"))
+            .await
+            .expect_err("corrupt database must be rejected");
+        assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn newer_database_schema_is_rejected_without_migration() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("future.db");
+        let path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(path).await.expect("initialize store");
+        sqlx::query("PRAGMA user_version = 99")
+            .execute(&store.pool)
+            .await
+            .expect("set future schema version");
+        drop(store);
+
+        let error = DeploymentStore::connect(path)
+            .await
+            .expect_err("newer schema must not be modified");
+        assert!(matches!(
+            error,
+            super::StoreError::UnsupportedSchemaVersion(99)
+        ));
+    }
+
+    #[tokio::test]
     async fn missing_deployment_returns_none_and_history_is_empty() {
         let store = DeploymentStore::connect(":memory:")
             .await
