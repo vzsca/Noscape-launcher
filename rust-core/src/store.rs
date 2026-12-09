@@ -904,7 +904,7 @@ mod tests {
             Err(error) => error,
             Ok(_) => panic!("corrupt database must be rejected"),
         };
-        assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)));
+        assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)), "unexpected restore error: {error:?}");
     }
 
     #[tokio::test]
