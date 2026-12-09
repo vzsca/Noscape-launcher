@@ -1469,3 +1469,114 @@ mod rollback_recovery_tests {
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/start")));
     }
 }
+
+#[cfg(test)]
+mod failed_update_recovery_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::State,
+        http::{Request, Response, StatusCode},
+        routing::any,
+        Router,
+    };
+    use bollard::API_DEFAULT_VERSION;
+    use std::{net::SocketAddr, sync::Arc};
+    use tokio::{net::TcpListener, sync::Mutex};
+
+    #[derive(Clone)]
+    struct StateData {
+        calls: Arc<Mutex<Vec<String>>>,
+        candidate_stopped: Arc<Mutex<bool>>,
+        previous_started: Arc<Mutex<bool>>,
+    }
+
+    async fn docker_api(
+        State(state): State<StateData>,
+        request: Request<Body>,
+    ) -> Response<Body> {
+        let method = request.method().to_string();
+        let path = request.uri().path().to_owned();
+        state.calls.lock().await.push(format!("{method} {path}"));
+
+        if method == "GET" && path.ends_with("/containers/candidate/json") {
+            let stopped = *state.candidate_stopped.lock().await;
+            return json_response(StatusCode::OK, serde_json::json!({
+                "Id": "candidate",
+                "Config": { "Labels": {
+                    "io.noscape.managed": "true",
+                    "io.noscape.bot-id": "bot"
+                }},
+                "State": { "Status": if stopped { "exited" } else { "running" } }
+            }));
+        }
+        if method == "GET" && path.ends_with("/containers/previous/json") {
+            let started = *state.previous_started.lock().await;
+            return json_response(StatusCode::OK, serde_json::json!({
+                "Id": "previous",
+                "Config": { "Labels": {
+                    "io.noscape.managed": "true",
+                    "io.noscape.bot-id": "bot"
+                }},
+                "State": { "Status": if started { "running" } else { "exited" } }
+            }));
+        }
+        if method == "DELETE" && path.ends_with("/containers/candidate") {
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"message":"injected remove failure"}));
+        }
+        if method == "POST" && path.ends_with("/containers/candidate/stop") {
+            *state.candidate_stopped.lock().await = true;
+            return empty_response(StatusCode::NO_CONTENT);
+        }
+        if method == "POST" && path.ends_with("/containers/previous/start") {
+            *state.previous_started.lock().await = true;
+            return empty_response(StatusCode::NO_CONTENT);
+        }
+        json_response(StatusCode::NOT_FOUND,
+            serde_json::json!({"message": format!("unexpected request: {method} {path}")}))
+    }
+
+    fn json_response(status: StatusCode, value: serde_json::Value) -> Response<Body> {
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(value.to_string()))
+            .expect("valid mock response")
+    }
+
+    fn empty_response(status: StatusCode) -> Response<Body> {
+        Response::builder().status(status).body(Body::empty())
+            .expect("valid mock response")
+    }
+
+    #[tokio::test]
+    async fn failed_candidate_removal_still_stops_candidate_and_restores_previous() {
+        let state = StateData {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            candidate_stopped: Arc::new(Mutex::new(false)),
+            previous_started: Arc::new(Mutex::new(false)),
+        };
+        let app = Router::new().fallback(any(docker_api)).with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock Docker API");
+        let address: SocketAddr = listener.local_addr().expect("mock address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock Docker API server");
+        });
+        let client = Docker::connect_with_http(
+            &format!("http://{address}"), 4, API_DEFAULT_VERSION,
+        ).expect("connect Bollard to mock Docker API");
+        let runtime = DockerRuntime { client };
+
+        let result = runtime.recover_failed_update("candidate", "previous", "bot", true).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
+        assert!(*state.candidate_stopped.lock().await);
+        assert!(*state.previous_started.lock().await);
+        let calls = state.calls.lock().await.clone();
+        assert!(calls.iter().any(|call| call.starts_with("DELETE ") && call.contains("/containers/candidate")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/candidate/stop")));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
+        server.abort();
+    }
+}
