@@ -845,6 +845,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_rejects_corrupt_backup_without_changing_active_database() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(path).await.expect("initialize store");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-2",
+            container_name: "noscape-sample-bot", version: "2.0.0",
+            image: "ghcr.io/vzsca/sample-bot:2.0.0", image_digest: "sha256:two",
+            volume_names: &[], status: "running", action: "update",
+        }).await.expect("record active deployment");
+        drop(store);
+
+        let archive_dir = PathBuf::from(format!("{path}.backups"));
+        std::fs::create_dir_all(&archive_dir).expect("create backup directory");
+        let corrupt = archive_dir.join("corrupt.sqlite3");
+        std::fs::write(&corrupt, b"not a sqlite database").expect("write corrupt backup");
+
+        assert!(DeploymentStore::restore_backup(path, "corrupt.sqlite3").await.is_err());
+        let active = DeploymentStore::connect(path).await.expect("reopen active database");
+        assert_eq!(
+            active.get_current("sample-bot").await.expect("read active")
+                .expect("deployment exists").version,
+            "2.0.0"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_future_schema_without_changing_active_database() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(path).await.expect("initialize store");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-2",
+            container_name: "noscape-sample-bot", version: "2.0.0",
+            image: "ghcr.io/vzsca/sample-bot:2.0.0", image_digest: "sha256:two",
+            volume_names: &[], status: "running", action: "update",
+        }).await.expect("record active deployment");
+        drop(store);
+
+        let archive_dir = PathBuf::from(format!("{path}.backups"));
+        std::fs::create_dir_all(&archive_dir).expect("create backup directory");
+        let future = archive_dir.join("future.sqlite3");
+        std::fs::copy(&database, &future).expect("copy active database");
+        let options = super::SqliteConnectOptions::new()
+            .filename(&future)
+            .create_if_missing(false);
+        let future_pool = super::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("open future-schema backup");
+        sqlx::query("PRAGMA user_version = 99")
+            .execute(&future_pool)
+            .await
+            .expect("set future schema version");
+        future_pool.close().await;
+
+        let error = DeploymentStore::restore_backup(path, "future.sqlite3")
+            .await.expect_err("future schema must be rejected");
+        assert!(matches!(error, super::StoreError::UnsupportedSchemaVersion(99)));
+
+        let active = DeploymentStore::connect(path).await.expect("reopen active database");
+        assert_eq!(
+            active.get_current("sample-bot").await.expect("read active")
+                .expect("deployment exists").version,
+            "2.0.0"
+        );
+    }
+
+    #[tokio::test]
     async fn missing_deployment_returns_none_and_history_is_empty() {
         let store = DeploymentStore::connect(":memory:")
             .await
