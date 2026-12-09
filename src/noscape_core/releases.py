@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -41,8 +42,39 @@ def _version_key(version: str) -> tuple[Any, ...]:
 class GitHubReleaseClient:
     """Read published releases from an explicitly allowlisted vzsca repository."""
 
-    def __init__(self, timeout: float = 8.0) -> None:
+    def __init__(self, timeout: float = 8.0, api_base: str | None = None) -> None:
         self.timeout = timeout
+        self.api_base = self._validate_api_base(
+            api_base or os.environ.get("NOSCAPE_GITHUB_API_BASE", "https://api.github.com")
+        )
+
+    @staticmethod
+    def _validate_api_base(value: str) -> str:
+        """Allow GitHub's API or a loopback-only HTTP endpoint for local tests."""
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError as exc:
+            raise ReleaseProviderError("Invalid GitHub API base URL") from exc
+
+        clean_url = (
+            parsed.username is None
+            and parsed.password is None
+            and parsed.path in ("", "/")
+            and not parsed.query
+            and not parsed.fragment
+        )
+        official_github = (
+            parsed.scheme == "https"
+            and parsed.hostname == "api.github.com"
+            and port is None
+        )
+        loopback_http = parsed.scheme == "http" and parsed.hostname in {
+            "localhost", "127.0.0.1", "::1"
+        }
+        if not clean_url or not (official_github or loopback_http):
+            raise ReleaseProviderError("GitHub API base must use HTTPS or loopback HTTP")
+        return value.rstrip("/")
 
     def list_releases(
         self, repository: str, *, include_prereleases: bool = False
@@ -51,7 +83,7 @@ class GitHubReleaseClient:
             raise ReleaseProviderError("Release repository must be in the vzsca namespace")
 
         request = Request(
-            f"https://api.github.com/repos/{repository}/releases?per_page=100",
+            f"{self.api_base}/repos/{repository}/releases?per_page=100",
             headers={
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
