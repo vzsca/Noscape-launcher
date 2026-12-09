@@ -173,7 +173,7 @@ class BotDeploymentService:
     def update(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
-        with _bot_operation(manifest.bot_id):
+        with _bot_operation(manifest.bot_id, self.state_store):
             return self._update_locked(manifest, supplied_environment)
 
     def _update_locked(
