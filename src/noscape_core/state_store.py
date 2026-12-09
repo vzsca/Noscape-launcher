@@ -133,7 +133,17 @@ class DeploymentStore:
                 with sqlite3.connect(f"file:{candidate}?mode=ro", uri=True) as connection:
                     integrity = connection.execute("PRAGMA integrity_check").fetchone()
                     schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
-                    if not integrity or integrity[0] != "ok" or schema_version > 1:
+                    tables = {
+                        row[0] for row in connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    if (
+                        not integrity
+                        or integrity[0] != "ok"
+                        or schema_version > 1
+                        or not {"deployments", "deployment_history"}.issubset(tables)
+                    ):
                         continue
                 stat = candidate.stat()
                 results.append({
