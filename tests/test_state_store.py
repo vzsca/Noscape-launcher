@@ -225,3 +225,43 @@ def test_backup_listing_excludes_integral_but_incomplete_sqlite_files(tmp_path):
         item["name"] != "incomplete.sqlite3"
         for item in DeploymentStore.list_backups(database)
     )
+
+
+def test_restore_rejects_corrupt_backup_without_changing_active_database(tmp_path):
+    import pytest
+    from noscape_core.state_store import DatabaseIntegrityError
+
+    database = tmp_path / "noscape.db"
+    store = DeploymentStore(database)
+    store.record_deployment(**deployment(version="2.0.0"))
+    archive_dir = tmp_path / "noscape.db.backups"
+    archive_dir.mkdir()
+    corrupt = archive_dir / "corrupt.sqlite3"
+    corrupt.write_bytes(b"not a sqlite database")
+
+    with pytest.raises(DatabaseIntegrityError):
+        DeploymentStore.restore_backup(database, corrupt.name)
+
+    assert DeploymentStore(database).get_current("sample-bot")["version"] == "2.0.0"
+
+
+def test_restore_rejects_future_schema_without_changing_active_database(tmp_path):
+    import shutil
+    import sqlite3
+    import pytest
+    from noscape_core.state_store import UnsupportedDatabaseVersion
+
+    database = tmp_path / "noscape.db"
+    store = DeploymentStore(database)
+    store.record_deployment(**deployment(version="2.0.0"))
+    archive_dir = tmp_path / "noscape.db.backups"
+    archive_dir.mkdir()
+    future = archive_dir / "future.sqlite3"
+    shutil.copy2(database, future)
+    with sqlite3.connect(future) as connection:
+        connection.execute("PRAGMA user_version = 99")
+
+    with pytest.raises(UnsupportedDatabaseVersion):
+        DeploymentStore.restore_backup(database, future.name)
+
+    assert DeploymentStore(database).get_current("sample-bot")["version"] == "2.0.0"
