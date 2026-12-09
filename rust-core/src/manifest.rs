@@ -80,6 +80,7 @@ fn manifest_version() -> u8 { 1 }
 fn default_startup_timeout() -> u64 { 60 }
 fn default_poll_interval() -> f64 { 2.0 }
 fn default_core_version() -> String { "0.1.0".into() }
+fn char_count(value: &str) -> usize { value.chars().count() }
 
 impl BotManifest {
     pub fn validate(&self) -> Result<(), ManifestError> {
@@ -94,11 +95,11 @@ impl BotManifest {
 
         if self.manifest_version != 1 { return Err(ManifestError::ManifestVersion); }
         if !bot_id.is_match(&self.bot_id) { return Err(ManifestError::BotId); }
-        if self.name.is_empty() || self.name.len() > 80 { return Err(ManifestError::Name); }
-        if self.description.as_ref().is_some_and(|value| value.len() > 500) {
+        if self.name.is_empty() || char_count(&self.name) > 80 { return Err(ManifestError::Name); }
+        if self.description.as_ref().is_some_and(|value| char_count(value) > 500) {
             return Err(ManifestError::Description);
         }
-        if self.availability_note.as_ref().is_some_and(|value| value.len() > 240) {
+        if self.availability_note.as_ref().is_some_and(|value| char_count(value) > 240) {
             return Err(ManifestError::AvailabilityNote);
         }
         static VERSION: OnceLock<Regex> = OnceLock::new();
@@ -112,7 +113,7 @@ impl BotManifest {
         {
             return Err(ManifestError::SemanticVersion);
         }
-        if self.image != format!("ghcr.io/vzsca/{}:{}", self.bot_id, self.version) {
+        if char_count(&self.image) > 255 || self.image != format!("ghcr.io/vzsca/{}:{}", self.bot_id, self.version) {
             return Err(ManifestError::ImageReference);
         }
         if self.release_repository.as_ref().is_some_and(|value| !repository.is_match(value)) {
@@ -131,8 +132,8 @@ impl BotManifest {
                 return Err(ManifestError::EnvironmentName);
             }
             if item.secret && item.default.is_some() { return Err(ManifestError::SecretDefault); }
-            if item.description.as_ref().is_some_and(|s| s.len() > 240)
-                || item.default.as_ref().is_some_and(|s| s.len() > 500) {
+            if item.description.as_ref().is_some_and(|s| char_count(s) > 240)
+                || item.default.as_ref().is_some_and(|s| char_count(s) > 500) {
                 return Err(ManifestError::EnvironmentName);
             }
         }
@@ -145,7 +146,7 @@ impl BotManifest {
                 || !volume_targets.insert(&volume.target) {
                 return Err(ManifestError::Volume);
             }
-            if volume.target.len() > 200 || !safe_volume_target(&volume.target) {
+            if char_count(&volume.target) > 200 || !safe_volume_target(&volume.target) {
                 return Err(ManifestError::UnsafeVolumeTarget);
             }
         }
@@ -231,6 +232,34 @@ mod tests {
             read_only: false,
         });
         assert_eq!(value.validate(), Err(ManifestError::UnsafeVolumeTarget));
+    }
+
+    #[test]
+    fn matches_python_character_counting_for_unicode_fields() {
+        let mut value = sample();
+        value.name = "é".repeat(80);
+        value.description = Some("é".repeat(500));
+        value.availability_note = None;
+        value.environment.push(BotEnvironmentVariable {
+            name: "DISPLAY_NAME".into(), required: false, secret: false,
+            description: Some("é".repeat(240)), default: Some("é".repeat(500)),
+        });
+        value.volumes.push(BotVolume {
+            name: "data".into(), target: format!("/{}", "é".repeat(199)), read_only: false,
+        });
+        assert!(value.validate().is_ok());
+
+        value.name = "é".repeat(81);
+        assert_eq!(value.validate(), Err(ManifestError::Name));
+    }
+
+    #[test]
+    fn rejects_images_longer_than_python_manifest_limit() {
+        let mut value = sample();
+        value.version = format!("1.2.3-{}", "a".repeat(240));
+        value.image = format!("ghcr.io/vzsca/{}:{}", value.bot_id, value.version);
+        assert!(value.image.chars().count() > 255);
+        assert_eq!(value.validate(), Err(ManifestError::ImageReference));
     }
 
     #[test]
