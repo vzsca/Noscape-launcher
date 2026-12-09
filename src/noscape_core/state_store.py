@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -33,6 +34,10 @@ class DeploymentStore:
         self.backup_path = (
             None if self.database_path == ":memory:"
             else f"{self.database_path}.backup"
+        )
+        self.backup_dir = (
+            None if self.database_path == ":memory:"
+            else Path(f"{self.database_path}.backups")
         )
         self._memory_lock = threading.RLock()
         self._memory_connection: sqlite3.Connection | None = None
@@ -71,6 +76,7 @@ class DeploymentStore:
                             "New SQLite backup failed its integrity check"
                         )
             os.replace(temporary_backup, self.backup_path)
+            self._archive_verified_backup()
         except DatabaseIntegrityError:
             raise
         except sqlite3.DatabaseError as exc:
@@ -83,6 +89,126 @@ class DeploymentStore:
                 temporary_backup.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def _archive_verified_backup(self, retention: int = 10) -> None:
+        if self.backup_path is None or self.backup_dir is None:
+            return
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        archive = self.backup_dir / f"{stamp}.sqlite3"
+        shutil.copy2(self.backup_path, archive)
+        with sqlite3.connect(archive) as connection:
+            result = connection.execute("PRAGMA integrity_check").fetchone()
+            if not result or result[0] != "ok":
+                archive.unlink(missing_ok=True)
+                raise DatabaseIntegrityError("Archived SQLite backup failed integrity_check")
+        archives = sorted(
+            self.backup_dir.glob("*.sqlite3"),
+            key=lambda item: item.name,
+            reverse=True,
+        )
+        for expired in archives[retention:]:
+            expired.unlink(missing_ok=True)
+
+    @classmethod
+    def list_backups(cls, database_path: str | Path) -> list[dict[str, Any]]:
+        raw_path = str(database_path)
+        if raw_path == ":memory:":
+            return []
+        database = Path(raw_path).expanduser()
+        candidates = []
+        latest = Path(f"{database}.backup")
+        if latest.is_file():
+            candidates.append(latest)
+        archive_dir = Path(f"{database}.backups")
+        if archive_dir.is_dir():
+            candidates.extend(sorted(
+                archive_dir.glob("*.sqlite3"),
+                key=lambda item: item.name,
+                reverse=True,
+            ))
+        results = []
+        for candidate in candidates:
+            try:
+                with sqlite3.connect(f"file:{candidate}?mode=ro", uri=True) as connection:
+                    integrity = connection.execute("PRAGMA integrity_check").fetchone()
+                    schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+                    if not integrity or integrity[0] != "ok" or schema_version > 1:
+                        continue
+                stat = candidate.stat()
+                results.append({
+                    "name": candidate.name,
+                    "path": str(candidate),
+                    "size_bytes": stat.st_size,
+                    "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
+                    "schema_version": schema_version,
+                    "valid": True,
+                })
+            except (OSError, sqlite3.DatabaseError):
+                continue
+        return results
+
+    @classmethod
+    def restore_backup(
+        cls, database_path: str | Path, backup_name: str
+    ) -> dict[str, str]:
+        raw_path = str(database_path)
+        if raw_path == ":memory:":
+            raise ValueError("In-memory databases cannot be restored")
+        if not backup_name or Path(backup_name).name != backup_name:
+            raise ValueError("Backup name must be a plain filename")
+        database = Path(raw_path).expanduser()
+        latest = Path(f"{database}.backup")
+        archive_dir = Path(f"{database}.backups")
+        if backup_name == latest.name:
+            source = latest
+        else:
+            source = archive_dir / backup_name
+        if not source.is_file() or source.resolve().parent not in {
+            latest.parent.resolve(), archive_dir.resolve()
+        }:
+            raise FileNotFoundError("Requested backup does not exist")
+        if source.suffix != ".sqlite3" and source != latest:
+            raise ValueError("Unsupported backup file type")
+
+        def verify(path: Path) -> int:
+            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
+                integrity = connection.execute("PRAGMA integrity_check").fetchone()
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                if not integrity or integrity[0] != "ok":
+                    raise DatabaseIntegrityError("Selected backup failed integrity_check")
+                if version > 1:
+                    raise UnsupportedDatabaseVersion(
+                        f"Backup schema version {version} is newer than supported version 1"
+                    )
+                tables = {
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                if not {"deployments", "deployment_history"}.issubset(tables):
+                    raise DatabaseIntegrityError("Selected backup has an incomplete schema")
+                return version
+
+        version = verify(source)
+        database.parent.mkdir(parents=True, exist_ok=True)
+        staged = Path(f"{database}.restore.tmp")
+        safety_copy = Path(f"{database}.pre-restore")
+        shutil.copy2(source, staged)
+        verify(staged)
+        if database.exists():
+            shutil.copy2(database, safety_copy)
+        # This command must run with the Core stopped; remove stale WAL sidecars
+        # only after the replacement file has been fully validated.
+        os.replace(staged, database)
+        for suffix in ("-wal", "-shm"):
+            Path(f"{database}{suffix}").unlink(missing_ok=True)
+        return {
+            "database": str(database),
+            "restored_from": source.name,
+            "safety_copy": str(safety_copy) if safety_copy.exists() else "",
+            "schema_version": str(version),
+        }
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
