@@ -443,6 +443,7 @@ class BotDeploymentService:
         current_container = None
         previous_container = None
         current_was_stopped = False
+        previous_start_attempted = False
         try:
             current_container = self._get_owned_container(
                 current["container_id"], bot_id, expected=current
@@ -459,6 +460,7 @@ class BotDeploymentService:
                 current_container.stop(timeout=10)
                 current_was_stopped = True
 
+            previous_start_attempted = True
             previous_container.start()
             previous_container.reload()
             if self._status(previous_container) != "running":
@@ -484,19 +486,40 @@ class BotDeploymentService:
                 "state": "running",
             }
         except Exception as exc:
-            if previous_container is not None:
+            recovery_errors = []
+
+            # Only stop the previous deployment if this rollback attempted to
+            # start it. In particular, never stop a container merely because
+            # inspection found it already running before the operation began.
+            if previous_container is not None and previous_start_attempted:
                 try:
                     previous_container.stop(timeout=10)
-                except Exception:
-                    pass
+                except Exception as stop_exc:
+                    recovery_errors.append(stop_exc)
+                try:
+                    previous_container.reload()
+                    if self._status(previous_container) == "running":
+                        raise DockerOperationFailed(
+                            "Previous deployment is still running after rollback recovery"
+                        )
+                except Exception as inspect_exc:
+                    recovery_errors.append(inspect_exc)
+
             if current_container is not None and current_was_stopped:
                 try:
                     current_container.start()
                     current_container.reload()
+                    if self._status(current_container) != "running":
+                        raise DockerOperationFailed(
+                            "Current deployment did not return to running state"
+                        )
                 except Exception as restore_exc:
-                    raise DockerOperationFailed(
-                        "Rollback failed and the current bot could not be restarted"
-                    ) from restore_exc
+                    recovery_errors.append(restore_exc)
+
+            if recovery_errors:
+                raise DockerOperationFailed(
+                    "Rollback failed and recovery is incomplete; inspect both deployments"
+                ) from recovery_errors[0]
             if isinstance(exc, (BotNotInstalled, NoRollbackAvailable, DockerOperationFailed)):
                 raise
             if isinstance(exc, DockerException):
