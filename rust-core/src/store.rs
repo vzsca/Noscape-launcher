@@ -509,6 +509,17 @@ mod tests {
         );
         let backup_path = format!("{database_path}.backup");
         assert!(Path::new(&backup_path).is_file());
+        drop(reopened);
+        let refreshed = DeploymentStore::connect(database_path)
+            .await
+            .expect("replace existing backup safely");
+        assert_eq!(
+            refreshed.get_current("sample-bot").await
+                .expect("read refreshed deployment").expect("deployment exists").version,
+            "1.2.3"
+        );
+        assert!(!Path::new(&format!("{backup_path}.previous")).exists());
+        drop(refreshed);
         let backup = DeploymentStore::connect(&backup_path)
             .await
             .expect("open verified backup");
