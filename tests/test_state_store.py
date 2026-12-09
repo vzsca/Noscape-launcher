@@ -265,3 +265,21 @@ def test_restore_rejects_future_schema_without_changing_active_database(tmp_path
         DeploymentStore.restore_backup(database, future.name)
 
     assert DeploymentStore(database).get_current("sample-bot")["version"] == "2.0.0"
+
+def test_restore_refuses_corrupt_active_database_and_preserves_it(tmp_path):
+    import pytest
+    from noscape_core.state_store import DatabaseIntegrityError
+
+    database = tmp_path / "noscape.db"
+    store = DeploymentStore(database)
+    store.record_deployment(**deployment(version="1.0.0"))
+    DeploymentStore(database)  # create a valid restore source
+    backup = tmp_path / "noscape.db.backup"
+    original_backup = backup.read_bytes()
+    database.write_bytes(b"corrupt-active-database")
+
+    with pytest.raises(DatabaseIntegrityError, match="Active database"):
+        DeploymentStore.restore_backup(database, backup.name)
+
+    assert database.read_bytes() == b"corrupt-active-database"
+    assert backup.read_bytes() == original_backup
