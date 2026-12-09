@@ -328,6 +328,12 @@ mod tests {
         assert_eq!(current.version, "1.1.0");
         assert_eq!(current.volume_names, vec!["noscape-sample-bot-data"]);
 
+        let all_current = store.list_current().await
+            .expect("list current deployments");
+        assert_eq!(all_current.len(), 1);
+        assert_eq!(all_current[0].bot_id, "sample-bot");
+        assert_eq!(all_current[0].container_id, "container-new");
+
         let history = store.list_history("sample-bot", 20).await
             .expect("read history");
         assert_eq!(history.len(), 2);
