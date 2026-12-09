@@ -815,6 +815,20 @@ impl DockerRuntime {
         Ok(inspected)
     }
 
+    /// Resolve the bot identity for a managed container before acquiring its operation lock.
+    pub async fn managed_bot_id(
+        &self,
+        container_id: &str,
+    ) -> Result<String, DockerRuntimeError> {
+        let inspected = self.inspect_managed(container_id).await?;
+        inspected
+            .config
+            .and_then(|config| config.labels)
+            .and_then(|labels| labels.get(BOT_ID_LABEL).cloned())
+            .filter(|bot_id| !bot_id.is_empty())
+            .ok_or(DockerRuntimeError::NotManaged)
+    }
+
     #[allow(deprecated)]
     pub async fn act(
         &self,
