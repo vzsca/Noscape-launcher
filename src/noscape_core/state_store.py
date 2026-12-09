@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -9,6 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from collections.abc import Iterator
 from typing import Any
+
+
+class DatabaseIntegrityError(RuntimeError):
+    """Raised when the persisted SQLite database fails its integrity check."""
+
+
+class UnsupportedDatabaseVersion(RuntimeError):
+    """Raised when the database schema was created by a newer Core version."""
 
 
 class DeploymentStore:
@@ -21,6 +30,10 @@ class DeploymentStore:
             if raw_database_path == ":memory:"
             else str(Path(raw_database_path).expanduser())
         )
+        self.backup_path = (
+            None if self.database_path == ":memory:"
+            else f"{self.database_path}.backup"
+        )
         self._memory_lock = threading.RLock()
         self._memory_connection: sqlite3.Connection | None = None
         if self.database_path == ":memory:":
@@ -30,7 +43,46 @@ class DeploymentStore:
             self._memory_connection.row_factory = sqlite3.Row
         else:
             Path(self.database_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
+            self._verify_and_backup_existing_database()
         self._initialize()
+
+    def _verify_and_backup_existing_database(self) -> None:
+        database = Path(self.database_path)
+        if not database.is_file() or database.stat().st_size == 0:
+            return
+        temporary_backup = Path(f"{self.backup_path}.tmp")
+        try:
+            with sqlite3.connect(self.database_path, timeout=5.0) as source:
+                result = source.execute("PRAGMA integrity_check").fetchone()
+                if not result or result[0] != "ok":
+                    detail = result[0] if result else "no result"
+                    raise DatabaseIntegrityError(
+                        f"SQLite integrity check failed for {self.database_path}: "
+                        f"{detail}; preserved backup, if present, at {self.backup_path}"
+                    )
+                source.execute("PRAGMA wal_checkpoint(FULL)")
+                with sqlite3.connect(temporary_backup, timeout=5.0) as destination:
+                    source.backup(destination)
+                    backup_result = destination.execute(
+                        "PRAGMA integrity_check"
+                    ).fetchone()
+                    if not backup_result or backup_result[0] != "ok":
+                        raise DatabaseIntegrityError(
+                            "New SQLite backup failed its integrity check"
+                        )
+            os.replace(temporary_backup, self.backup_path)
+        except DatabaseIntegrityError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            raise DatabaseIntegrityError(
+                f"SQLite database is unavailable or corrupt; no automatic restore "
+                f"was attempted. Backup path: {self.backup_path}"
+            ) from exc
+        finally:
+            try:
+                temporary_backup.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -58,6 +110,11 @@ class DeploymentStore:
     def _initialize(self) -> None:
         with self._connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
+            schema_version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if schema_version > 1:
+                raise UnsupportedDatabaseVersion(
+                    f"Database schema version {schema_version} is newer than supported version 1"
+                )
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS deployments (
@@ -86,6 +143,7 @@ class DeploymentStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_deployment_history_bot
                     ON deployment_history(bot_id, id DESC);
+                PRAGMA user_version = 1;
                 """
             )
 
