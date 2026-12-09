@@ -91,6 +91,14 @@ pub enum DockerRuntimeError {
     RecoveryFailed,
 }
 
+#[derive(Debug, Clone)]
+pub struct ManagedBotContainer {
+    pub id: String,
+    pub version: String,
+    pub image_digest: String,
+    pub state: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ContainerSummary {
     pub id: String,
@@ -787,6 +795,74 @@ impl DockerRuntime {
             .map_err(DockerRuntimeError::Unavailable)?;
 
         Ok(containers.into_iter().map(serialize_container).collect())
+    }
+
+    /// Inspect every Noscape container belonging to one bot, including stopped containers.
+    #[allow(deprecated)]
+    pub async fn list_bot_containers(
+        &self,
+        bot_id: &str,
+    ) -> Result<Vec<ManagedBotContainer>, DockerRuntimeError> {
+        let mut filters = HashMap::new();
+        filters.insert(
+            "label".to_owned(),
+            vec![
+                format!("{MANAGED_LABEL}=true"),
+                format!("{BOT_ID_LABEL}={bot_id}"),
+            ],
+        );
+        let containers = self.client.list_containers(Some(ListContainersOptions::<String> {
+            all: true,
+            filters,
+            ..Default::default()
+        })).await.map_err(DockerRuntimeError::Unavailable)?;
+
+        let mut result = Vec::with_capacity(containers.len());
+        for summary in containers {
+            let id = summary.id.ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let inspected = self.inspect_managed(&id).await?;
+            let labels = inspected.config.as_ref().and_then(|config| config.labels.as_ref());
+            if !labels.and_then(|values| values.get(BOT_ID_LABEL)).is_some_and(|value| value == bot_id) {
+                return Err(DockerRuntimeError::NotManaged);
+            }
+            let version = labels.and_then(|values| values.get(BOT_VERSION_LABEL))
+                .cloned().ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let image_digest = labels.and_then(|values| values.get(IMAGE_DIGEST_LABEL))
+                .cloned().ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let state = inspected.state.and_then(|value| value.status)
+                .map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_owned());
+            result.push(ManagedBotContainer {
+                id: inspected.id.unwrap_or(id),
+                version,
+                image_digest,
+                state,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Enforce a desired running/stopped state and verify Docker's resulting state.
+    #[allow(deprecated)]
+    pub async fn ensure_container_running(
+        &self,
+        container_id: &str,
+        running: bool,
+    ) -> Result<(), DockerRuntimeError> {
+        let inspected = self.inspect_managed(container_id).await?;
+        let current = inspected.state.as_ref().and_then(|state| state.status.as_ref())
+            .is_some_and(|status| status.to_string() == "running");
+        if running && !current {
+            self.client.start_container(container_id, None::<StartContainerOptions<String>>).await?;
+        } else if !running && current {
+            self.client.stop_container(container_id, Some(StopContainerOptions { t: 10 })).await?;
+        }
+        let verified = self.inspect_managed(container_id).await?;
+        let actual = verified.state.and_then(|state| state.status)
+            .is_some_and(|status| status.to_string() == "running");
+        if actual != running {
+            return Err(DockerRuntimeError::RecoveryFailed);
+        }
+        Ok(())
     }
 
     #[allow(deprecated)]
