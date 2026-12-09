@@ -189,23 +189,53 @@ class BotDeploymentService:
             )
             return self._result(manifest, candidate, digest)
         except Exception as exc:
+            candidate_cleanup_error = None
             if candidate is not None:
                 try:
                     candidate.remove(force=True)
-                except Exception:
-                    pass
+                except Exception as remove_exc:
+                    # Removal can fail after Docker has accepted a start request.
+                    # Explicitly stop and inspect the candidate before restoring old.
+                    try:
+                        candidate.stop(timeout=10)
+                        candidate.reload()
+                        if self._status(candidate) == "running":
+                            raise DockerOperationFailed(
+                                "Candidate container is still running after stop request"
+                            )
+                    except Exception as stop_exc:
+                        candidate_cleanup_error = stop_exc
+                    else:
+                        candidate_cleanup_error = remove_exc
+
+            previous_restore_error = None
             if old_container is not None and old_was_stopped:
                 try:
                     old_container.start()
                     old_container.reload()
+                    if self._status(old_container) != "running":
+                        raise DockerOperationFailed(
+                            "Previous container did not return to running state"
+                        )
                 except Exception as restore_exc:
-                    raise DockerOperationFailed(
-                        "Update failed and the previous bot could not be restarted"
-                    ) from restore_exc
+                    previous_restore_error = restore_exc
+
+            if candidate_cleanup_error is not None or previous_restore_error is not None:
+                details = []
+                if candidate_cleanup_error is not None:
+                    details.append("candidate cleanup incomplete")
+                if previous_restore_error is not None:
+                    details.append("previous deployment restoration failed")
+                raise DockerOperationFailed(
+                    "Update failed and recovery is incomplete: "
+                    + "; ".join(details)
+                    + ". Inspect both containers before retrying."
+                ) from (previous_restore_error or candidate_cleanup_error)
+
             if isinstance(exc, (BotNotInstalled, InvalidBotConfiguration, DockerOperationFailed)):
                 raise
             if isinstance(exc, DockerException):
-                raise DockerOperationFailed("Docker update operation failed") from exc
+                raise DockerOperationFailed("Docker update operation failed; previous version restored") from exc
             raise DockerOperationFailed("Bot update failed; previous version restored") from exc
 
     def rollback(self, bot_id: str) -> dict[str, str]:
