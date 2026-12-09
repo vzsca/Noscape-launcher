@@ -70,3 +70,19 @@ def test_in_memory_store_keeps_schema_and_records_across_operations():
 
     assert store.get_current("sample-bot")["container_id"] == "container-1"
     assert store.list_history("sample-bot")[0]["version"] == "1.2.3"
+
+
+
+def test_tilde_database_path_is_expanded_before_opening(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    store = DeploymentStore("~/noscape/data.db")
+    store.record_deployment(**deployment())
+
+    expected = home / "noscape" / "data.db"
+    assert store.database_path == str(expected)
+    assert expected.is_file()
+    assert store.get_current("sample-bot")["version"] == "1.2.3"
