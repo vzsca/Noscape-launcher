@@ -1,4 +1,4 @@
-use std::{env, net::IpAddr, path::PathBuf, str::FromStr};
+use std::{env, net::IpAddr, path::{Path, PathBuf}, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -13,12 +13,28 @@ pub enum ConfigError {
     EmptyDatabasePath,
 }
 
+fn expand_home_database_path(value: &str, home: Option<&Path>) -> String {
+    if value == ":memory:" {
+        return value.to_owned();
+    }
+    if value == "~" || value.starts_with("~/") || value.starts_with("~\\\\") {
+        if let Some(home) = home {
+            let suffix = Path::new(value).strip_prefix("~").unwrap_or_else(|_| Path::new(""));
+            return home.join(suffix).to_string_lossy().into_owned();
+        }
+    }
+    value.to_owned()
+}
+
 fn normalize_database_path(value: String) -> Result<String, ConfigError> {
-    let path = value.trim().to_owned();
+    let path = value.trim();
     if path.is_empty() {
         return Err(ConfigError::EmptyDatabasePath);
     }
-    Ok(path)
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    Ok(expand_home_database_path(path, home.as_deref()))
 }
 
 fn parse_loopback_host(value: &str) -> Result<IpAddr, ConfigError> {
@@ -75,6 +91,21 @@ mod tests {
             normalize_database_path("   ".into()),
             Err(ConfigError::EmptyDatabasePath)
         ));
+    }
+
+    #[test]
+    fn database_path_expands_home_directory() {
+        let home = Path::new("/tmp/noscape-home");
+        assert_eq!(
+            PathBuf::from(home).join("noscape/db.sqlite").to_string_lossy(),
+            expand_home_database_path("~/noscape/db.sqlite", Some(home))
+        );
+        assert_eq!(
+            "/tmp/noscape-home".to_owned(),
+            expand_home_database_path("~", Some(home))
+        );
+        assert_eq!(":memory:", expand_home_database_path(":memory:", Some(home)));
+        assert_eq!("./data/noscape.db", expand_home_database_path("./data/noscape.db", Some(home)));
     }
 
     #[test]
