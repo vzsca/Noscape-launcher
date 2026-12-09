@@ -581,6 +581,11 @@ async fn start_container(
     State(state): State<AppState>,
     Path(container_id): Path<String>,
 ) -> Result<Json<ContainerAction>, ApiError> {
+    let bot_id = state.docker.managed_bot_id(&container_id).await
+        .map_err(ApiError::from_docker)?;
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     state.docker.act(&container_id, "start").await.map(Json).map_err(ApiError::from_docker)
 }
 
@@ -588,6 +593,11 @@ async fn stop_container(
     State(state): State<AppState>,
     Path(container_id): Path<String>,
 ) -> Result<Json<ContainerAction>, ApiError> {
+    let bot_id = state.docker.managed_bot_id(&container_id).await
+        .map_err(ApiError::from_docker)?;
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     state.docker.act(&container_id, "stop").await.map(Json).map_err(ApiError::from_docker)
 }
 
@@ -595,6 +605,11 @@ async fn restart_container(
     State(state): State<AppState>,
     Path(container_id): Path<String>,
 ) -> Result<Json<ContainerAction>, ApiError> {
+    let bot_id = state.docker.managed_bot_id(&container_id).await
+        .map_err(ApiError::from_docker)?;
+    let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     state.docker.act(&container_id, "restart").await.map(Json).map_err(ApiError::from_docker)
 }
 
