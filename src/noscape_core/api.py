@@ -189,6 +189,13 @@ def create_app(
                 content={"detail": "Provide at least one configuration value to change"},
             )
         manifest = registry(request).get(bot_id)
+        if request.app.state.state_store_factory().get_current(bot_id) is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": "Bot has no deployment"},
+            )
+        # This preflight only checks existence; the service re-reads the exact
+        # installed release after acquiring the cross-process lock.
         # The service reads the installed release after acquiring the per-bot
         # cross-process lock, avoiding a stale version read racing an update.
         result = deployment_service(request).update_configuration(
