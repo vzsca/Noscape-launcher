@@ -189,18 +189,11 @@ def create_app(
                 content={"detail": "Provide at least one configuration value to change"},
             )
         manifest = registry(request).get(bot_id)
-        current = request.app.state.state_store_factory().get_current(bot_id)
-        if current is None:
-            return JSONResponse(
-                status_code=404,
-                content={"detail": "Bot has no deployment"},
-            )
-        # Configuration changes must recreate the installed release, not the
-        # potentially older version currently advertised by the catalogue.
-        manifest = manifest.model_copy(
-            update={"version": current["version"], "image": current["image"]}
+        # The service reads the installed release after acquiring the per-bot
+        # cross-process lock, avoiding a stale version read racing an update.
+        result = deployment_service(request).update_configuration(
+            manifest, payload.environment
         )
-        result = deployment_service(request).update(manifest, payload.environment)
         return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}/releases", tags=["bots"])
