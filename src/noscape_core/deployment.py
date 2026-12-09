@@ -123,6 +123,79 @@ class BotDeploymentService:
         self.client = client
         self.state_store = state_store
 
+    def reconcile_startup(self) -> dict[str, int]:
+        """Restore SQLite's last committed deployment before the API serves traffic.
+
+        Containers are never deleted here. For each recorded bot, non-current
+        managed containers are stopped and verified before the committed
+        container is started. Missing or mismatched committed containers fail
+        closed and require manual recovery.
+        """
+        store = self._require_store()
+        summary = {"bots": 0, "stopped_uncommitted": 0, "restarted_committed": 0}
+        for deployment in store.list_current():
+            bot_id = deployment["bot_id"]
+            with _bot_operation(bot_id, store):
+                try:
+                    current = self._get_owned_container(
+                        deployment["container_id"], bot_id, expected=deployment
+                    )
+                    containers = self.client.containers.list(
+                        all=True,
+                        filters={"label": [
+                            f"{MANAGED_LABEL}=true",
+                            f"{BOT_ID_LABEL}={bot_id}",
+                        ]},
+                    )
+                    current_found = False
+                    for container in containers:
+                        labels = getattr(container, "labels", None) or (
+                            (container.attrs or {}).get("Config", {}).get("Labels") or {}
+                        )
+                        if (
+                            labels.get(MANAGED_LABEL) != "true"
+                            or labels.get(BOT_ID_LABEL) != bot_id
+                            or not labels.get(BOT_VERSION_LABEL)
+                            or not labels.get(IMAGE_DIGEST_LABEL)
+                        ):
+                            raise DockerOperationFailed(
+                                "A bot container has incomplete ownership metadata"
+                            )
+                        if container.id == deployment["container_id"]:
+                            current_found = True
+                            continue
+                        container.reload()
+                        if self._status(container) == "running":
+                            container.stop(timeout=10)
+                            container.reload()
+                            if self._status(container) == "running":
+                                raise DockerOperationFailed(
+                                    "An uncommitted bot container could not be stopped"
+                                )
+                            summary["stopped_uncommitted"] += 1
+
+                    if not current_found:
+                        raise DockerOperationFailed(
+                            "The committed bot container is missing from Docker"
+                        )
+                    current.reload()
+                    if self._status(current) != "running":
+                        current.start()
+                        current.reload()
+                        if self._status(current) != "running":
+                            raise DockerOperationFailed(
+                                "The committed bot container could not be restarted"
+                            )
+                        summary["restarted_committed"] += 1
+                    summary["bots"] += 1
+                except (DockerOperationFailed, DeploymentStateUnavailable):
+                    raise
+                except Exception as exc:
+                    raise DockerOperationFailed(
+                        "Startup deployment reconciliation failed; manual recovery may be required"
+                    ) from exc
+        return summary
+
     def install(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
