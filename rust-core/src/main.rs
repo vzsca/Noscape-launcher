@@ -111,6 +111,27 @@ async fn reconcile_startup(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.first().is_some_and(|argument| argument == "storage") {
+        let settings = Settings::from_env()?;
+        match arguments.get(1).map(String::as_str) {
+            Some("list") if arguments.len() == 2 => {
+                let backups = store::DeploymentStore::list_backups(&settings.state_db).await?;
+                println!("{}", serde_json::to_string_pretty(&backups)?);
+                return Ok(());
+            }
+            Some("restore") if arguments.len() == 3 => {
+                store::DeploymentStore::restore_backup(&settings.state_db, &arguments[2]).await?;
+                println!("Restored {} from {}", settings.state_db, arguments[2]);
+                println!("Start Noscape Core and verify /api/v1/health and deployment history.");
+                return Ok(());
+            }
+            _ => {
+                eprintln!("Usage: noscape-core storage list | storage restore <backup-filename>");
+                return Err("invalid storage command".into());
+            }
+        }
+    }
     let settings = Settings::from_env()?;
     let configured_level = match settings.log_level.as_str() {
         "critical" | "error" => "error",
