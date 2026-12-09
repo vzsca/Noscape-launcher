@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 import socket
 import threading
 import time
@@ -34,6 +35,9 @@ class IntegrationRuntime:
                 "created": None,
             }
         ]
+
+    def get_managed(self, container_id: str):
+        return SimpleNamespace(labels={"io.noscape.bot-id": "sample-bot"})
 
     def stop(self, container_id: str) -> dict:
         return {

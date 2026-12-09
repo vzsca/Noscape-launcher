@@ -1,0 +1,86 @@
+name: Rust Docker Integration
+
+on:
+  push:
+    branches: ["feat/rust-core"]
+  pull_request:
+    branches: ["dev/core"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-docker-e2e:
+    name: Rust Core against Docker Engine
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Build Rust Core
+        working-directory: rust-core
+        run: cargo build --release
+
+      - name: Prepare disposable local registry
+        run: |
+          docker pull registry:2
+          docker pull python:3.12-alpine
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("/etc/docker/daemon.json")
+          config = json.loads(path.read_text()) if path.exists() else {}
+          registries = config.setdefault("insecure-registries", [])
+          if "ghcr.io" not in registries:
+              registries.append("ghcr.io")
+          path.write_text(json.dumps(config))
+          PY
+          sudo systemctl restart docker
+          echo "127.0.0.1 ghcr.io" | sudo tee -a /etc/hosts
+          docker run -d --name noscape-e2e-registry --network host \
+            -e REGISTRY_HTTP_ADDR=0.0.0.0:80 registry:2
+
+      - name: Build and publish two disposable versions to local registry
+        run: |
+          IMAGE="ghcr.io/vzsca/noscape-rust-e2e"
+          for VERSION in 0.1.1 0.1.2; do
+            docker build \
+              --build-arg "BOT_VERSION=$VERSION" \
+              -f rust-core/tests/fixtures/e2e-bot.Dockerfile \
+              -t "$IMAGE:$VERSION" rust-core/tests/fixtures
+            docker push "$IMAGE:$VERSION"
+            docker pull "$IMAGE:$VERSION"
+          done
+
+      - name: Run real Docker lifecycle, update and rollback tests against Rust Core
+        env:
+          NOSCAPE_RUST_E2E_IMAGE: ghcr.io/vzsca/noscape-rust-e2e:0.1.1
+          NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
+        run: python3 rust-core/tests/docker_e2e.py
+
+      - name: Set up Python for the real UI proxy smoke test
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Noscape UI package
+        run: python -m pip install -e .
+
+      - name: Verify the actual UI proxy against Rust Core
+        env:
+          NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
+        run: python rust-core/tests/ui_proxy_e2e.py
+
+      - name: Compare Python and Rust API contract behavior
+        env:
+          NOSCAPE_RUST_CORE_BINARY: ${{ github.workspace }}/rust-core/target/release/noscape-core
+        run: python rust-core/tests/api_contract_e2e.py

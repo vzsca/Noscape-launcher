@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 noscape-core = "noscape_core.main:run"
+noscape-storage = "noscape_core.main:run_storage"
 noscape-ui = "noscape_ui.server:run"
 noscape-launcher = "noscape_ui.launcher:run"
 

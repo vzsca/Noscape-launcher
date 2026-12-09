@@ -29,6 +29,8 @@ class Settings:
             )
 
         state_db = os.getenv("NOSCAPE_STATE_DB", "./data/noscape.db").strip()
+        if state_db != ":memory:":
+            state_db = os.path.expanduser(state_db)
         if not state_db:
             raise ValueError("NOSCAPE_STATE_DB must not be empty")
 

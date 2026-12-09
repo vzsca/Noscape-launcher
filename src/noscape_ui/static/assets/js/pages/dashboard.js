@@ -3,7 +3,7 @@ import { $, el, state, on, getJson, shortDate } from "../core.js";
 import { refreshAll, isInstalled, botState, containerOf } from "../data.js";
 
 const offs = [];
-let alive = false;
+let alive = false, mountId = 0;
 
 function tile(label, value) {
   const t = el("article", "health-tile"); t.append(el("span", "tile-label", label), el("strong", "", value)); return t;
@@ -31,14 +31,14 @@ function render() {
     list.append(a);
   }
 }
-async function loadActivity() {
+async function loadActivity(ticket) {
   const box = $("dash-activity");
   const installed = state.bots.filter(b => isInstalled(b.bot_id));
   if (!installed.length) { box.replaceChildren(el("p", "muted", "No activity yet.")); return; }
   const lists = await Promise.all(installed.map(b =>
     getJson("/api/v1/bots/" + encodeURIComponent(b.bot_id) + "/history?limit=5")
       .then(rows => rows.map(r => ({ ...r, bot: b.name }))).catch(() => [])));
-  if (!alive) return;
+  if (!alive || ticket !== mountId) return;
   const rows = lists.flat().sort((a, b) => String(b.recorded_at).localeCompare(String(a.recorded_at))).slice(0, 8);
   if (!rows.length) { box.replaceChildren(el("p", "muted", "No deployment history yet.")); return; }
   const table = el("table", "history-table"), head = el("tr");
@@ -52,7 +52,18 @@ async function loadActivity() {
 }
 export async function mount() {
   alive = true;
+  const ticket = ++mountId;
   offs.push(on("health-updated", render), on("bots-updated", render));
-  render(); await refreshAll().catch(() => {}); render(); loadActivity();
+  render();
+  await refreshAll().catch(() => {});
+  // Navigation can unmount this page while the initial API refresh is pending.
+  // Never render into the next route's DOM after that asynchronous boundary.
+  if (!alive || ticket !== mountId) return;
+  render();
+  await loadActivity(ticket);
 }
-export function unmount() { alive = false; while (offs.length) offs.pop()(); }
+export function unmount() {
+  alive = false;
+  mountId += 1;
+  while (offs.length) offs.pop()();
+}

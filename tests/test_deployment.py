@@ -1,9 +1,14 @@
+from types import SimpleNamespace
+
 import pytest
 
 from noscape_core.deployment import (
     BotAlreadyInstalled,
     BotDeploymentService,
     InvalidBotConfiguration,
+    BotOperationInProgress,
+    DockerOperationFailed,
+    _bot_operation,
 )
 from noscape_core.manifest import BotManifest
 
@@ -449,8 +454,14 @@ def test_configuration_update_reuses_installed_image_and_preserves_unchanged_val
     docker = StatefulDocker(old)
     store = seed_state_store(tmp_path)
 
-    updated = BotDeploymentService(docker, store).update(
-        make_manifest(), {"LOG_LEVEL": "DEBUG"}
+    # The catalogue may lag behind the installed release. Configuration
+    # updates must target the persisted image/version, not the catalogue.
+    stale_manifest = make_manifest(
+        version="1.0.0",
+        image="ghcr.io/vzsca/sample-bot:1.0.0",
+    )
+    updated = BotDeploymentService(docker, store).update_configuration(
+        stale_manifest, {"LOG_LEVEL": "DEBUG"}
     )
 
     assert updated["version"] == "1.2.3"
@@ -480,6 +491,39 @@ def test_update_restores_old_container_if_new_container_fails_to_start(tmp_path)
 
     assert old.status == "running"
     assert docker.containers.created.removed
+    assert store.get_current("sample-bot")["version"] == "1.2.3"
+
+
+def test_update_stops_candidate_when_removal_fails_and_restores_previous(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    docker.containers.fail_candidate_start = True
+    store = seed_state_store(tmp_path)
+    target = make_manifest(version="1.3.0", image="ghcr.io/vzsca/sample-bot:1.3.0")
+
+    original_create = docker.containers.create
+
+    def create_candidate(**kwargs):
+        candidate = original_create(**kwargs)
+
+        def fail_remove(force=False):
+            raise RuntimeError("simulated Docker remove failure")
+
+        candidate.remove = fail_remove
+        return candidate
+
+    docker.containers.create = create_candidate
+
+    with pytest.raises(DockerOperationFailed, match="recovery is incomplete"):
+        BotDeploymentService(docker, store).update(target)
+
+    # Candidate removal failed, but the fallback stop was verified before
+    # bringing the previous deployment back online.
+    assert docker.containers.created.status == "exited"
+    assert old.status == "running"
     assert store.get_current("sample-bot")["version"] == "1.2.3"
 
 
@@ -620,3 +664,200 @@ def test_rollback_rejects_previous_container_metadata_mismatch(tmp_path):
 
     with pytest.raises(DockerOperationFailed, match="does not match"):
         service.rollback("sample-bot")
+
+def test_rollback_does_not_stop_a_previous_container_that_was_already_running(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+
+    # Simulate an unexpected external start before rollback begins.
+    old.status = "running"
+    old.reload()
+
+    with pytest.raises(DockerOperationFailed, match="unexpectedly running"):
+        service.rollback("sample-bot")
+
+    assert old.status == "running"
+    assert candidate.status == "running"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
+def test_rollback_database_failure_restores_and_verifies_current_container(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+    record_deployment = store.record_deployment
+
+    def fail_rollback_record(**kwargs):
+        if kwargs.get("action") == "rollback":
+            raise RuntimeError("simulated SQLite history failure")
+        return record_deployment(**kwargs)
+
+    store.record_deployment = fail_rollback_record
+
+    with pytest.raises(DockerOperationFailed, match="current version restored"):
+        service.rollback("sample-bot")
+
+    assert old.status == "exited"
+    assert candidate.status == "running"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
+def test_rollback_reports_incomplete_recovery_when_current_cannot_restart(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+    candidate.fail_start = True
+    record_deployment = store.record_deployment
+
+    def fail_rollback_record(**kwargs):
+        if kwargs.get("action") == "rollback":
+            raise RuntimeError("simulated SQLite history failure")
+        return record_deployment(**kwargs)
+
+    store.record_deployment = fail_rollback_record
+
+    with pytest.raises(DockerOperationFailed, match="recovery is incomplete"):
+        service.rollback("sample-bot")
+
+    assert old.status == "exited"
+    assert candidate.status == "exited"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
+def test_bot_operation_lock_is_shared_between_service_instances(tmp_path):
+    store = SimpleNamespace(database_path=str(tmp_path / "deployments.sqlite"))
+
+    with _bot_operation("sample-bot", store):
+        with pytest.raises(BotOperationInProgress):
+            with _bot_operation("sample-bot", store):
+                pass
+
+        # A separate bot has an independent lock file.
+        with _bot_operation("another-bot", store):
+            pass
+
+    # The lock is released even when the guarded operation exits.
+    with _bot_operation("sample-bot", store):
+        pass
+
+
+
+class FakeReconcileContainer:
+    def __init__(self, container_id, version, digest, state):
+        self.id = container_id
+        self.name = f"noscape-sample-bot-{container_id}"
+        self.labels = {
+            "io.noscape.managed": "true",
+            "io.noscape.bot-id": "sample-bot",
+            "io.noscape.bot-version": version,
+            "io.noscape.image-digest": digest,
+        }
+        self.attrs = {"Config": {"Labels": self.labels}, "State": {"Status": state}}
+
+    def reload(self):
+        return None
+
+    def start(self):
+        self.attrs["State"]["Status"] = "running"
+
+    def stop(self, timeout=10):
+        self.attrs["State"]["Status"] = "exited"
+
+
+class FakeReconcileContainers:
+    def __init__(self, containers):
+        self.items = {container.id: container for container in containers}
+
+    def list(self, **kwargs):
+        return list(self.items.values())
+
+    def get(self, container_id):
+        return self.items[container_id]
+
+
+def test_startup_reconciliation_stops_uncommitted_candidate_and_restores_committed():
+    committed = FakeReconcileContainer("committed", "1.0.0", "sha256:committed", "exited")
+    candidate = FakeReconcileContainer("candidate", "2.0.0", "sha256:candidate", "running")
+    store = SimpleNamespace(
+        database_path=":memory:",
+        list_current=lambda: [{
+            "bot_id": "sample-bot",
+            "container_id": "committed",
+            "container_name": committed.name,
+            "version": "1.0.0",
+            "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+            "image_digest": "sha256:committed",
+            "volume_names": [],
+        }],
+    )
+    docker = SimpleNamespace(containers=FakeReconcileContainers([committed, candidate]))
+
+    result = BotDeploymentService(docker, store).reconcile_startup()
+
+    assert result == {
+        "bots": 1,
+        "stopped_uncommitted": 1,
+        "restarted_committed": 1,
+        "stopped_unrecorded": 0,
+    }
+    assert candidate.attrs["State"]["Status"] == "exited"
+    assert committed.attrs["State"]["Status"] == "running"
+
+
+def test_startup_reconciliation_fails_closed_when_committed_container_is_missing():
+    store = SimpleNamespace(
+        database_path=":memory:",
+        list_current=lambda: [{
+            "bot_id": "sample-bot",
+            "container_id": "missing",
+            "container_name": "noscape-sample-bot",
+            "version": "1.0.0",
+            "image": "ghcr.io/vzsca/sample-bot:1.0.0",
+            "image_digest": "sha256:committed",
+            "volume_names": [],
+        }],
+    )
+    docker = SimpleNamespace(containers=FakeReconcileContainers([]))
+
+    with pytest.raises(DockerOperationFailed, match="manual recovery"):
+        BotDeploymentService(docker, store).reconcile_startup()
+
+
+def test_startup_reconciliation_stops_unrecorded_install_without_deleting_it():
+    orphan = FakeReconcileContainer("orphan", "1.0.0", "sha256:orphan", "running")
+    store = SimpleNamespace(database_path=":memory:", list_current=lambda: [])
+    docker = SimpleNamespace(containers=FakeReconcileContainers([orphan]))
+
+    result = BotDeploymentService(docker, store).reconcile_startup()
+
+    assert result["stopped_unrecorded"] == 1
+    assert orphan.attrs["State"]["Status"] == "exited"
+    assert not getattr(orphan, "removed", False)

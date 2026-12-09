@@ -12,6 +12,7 @@ from noscape_core import __version__
 from noscape_core.config import Settings
 from noscape_core.state_store import DeploymentStore
 from noscape_core.deployment import (
+    _bot_operation,
     BotAlreadyInstalled,
     BotOperationInProgress,
     BotDeploymentService,
@@ -21,6 +22,7 @@ from noscape_core.deployment import (
     NoRollbackAvailable,
 )
 from noscape_core.docker_runtime import (
+    BOT_ID_LABEL,
     ContainerNotFound,
     ContainerNotManaged,
     DockerOperationFailed,
@@ -55,12 +57,34 @@ def create_app(
         version=__version__,
         summary="Local control API for Noscape-managed Docker containers.",
     )
+    reconcile_default_runtime = (
+        runtime_factory is DockerRuntime
+        and deployment_factory is None
+        and state_store_factory is None
+    )
     app.state.runtime_factory = runtime_factory
     app.state.registry_factory = registry_factory
     app.state.release_client_factory = release_client_factory
     app.state.state_store_factory = state_store_factory or (
         lambda: DeploymentStore(Settings.from_env().state_db)
     )
+
+    if reconcile_default_runtime:
+        @app.on_event("startup")
+        def reconcile_persisted_deployments() -> None:
+            store = app.state.state_store_factory()
+            docker_runtime = app.state.runtime_factory()
+            app.state.runtime = docker_runtime
+            if not docker_runtime.ping():
+                if store.list_current():
+                    raise RuntimeError(
+                        "Docker is unavailable while persisted deployments require reconciliation"
+                    )
+                return
+            summary = BotDeploymentService(
+                docker_runtime._get_client(), store
+            ).reconcile_startup()
+            app.state.startup_reconciliation = summary
 
     def runtime(request: Request) -> DockerRuntime:
         instance = getattr(request.app.state, "runtime", None)
@@ -75,6 +99,15 @@ def create_app(
             instance = request.app.state.registry_factory()
             request.app.state.registry = instance
         return instance
+
+    def mutate_container(request: Request, container_id: str, action: str):
+        docker_runtime = runtime(request)
+        container = docker_runtime.get_managed(container_id)
+        bot_id = (container.labels or {}).get(BOT_ID_LABEL)
+        if not bot_id:
+            raise ContainerNotManaged(container_id)
+        with _bot_operation(bot_id, request.app.state.state_store_factory()):
+            return getattr(docker_runtime, action)(container_id)
 
     @app.exception_handler(BotOperationInProgress)
     async def bot_operation_in_progress_handler(_request: Request, exc: BotOperationInProgress):
@@ -189,18 +222,18 @@ def create_app(
                 content={"detail": "Provide at least one configuration value to change"},
             )
         manifest = registry(request).get(bot_id)
-        current = request.app.state.state_store_factory().get_current(bot_id)
-        if current is None:
+        if request.app.state.state_store_factory().get_current(bot_id) is None:
             return JSONResponse(
                 status_code=404,
                 content={"detail": "Bot has no deployment"},
             )
-        # Configuration changes must recreate the installed release, not the
-        # potentially older version currently advertised by the catalogue.
-        manifest = manifest.model_copy(
-            update={"version": current["version"], "image": current["image"]}
+        # This preflight only checks existence; the service re-reads the exact
+        # installed release after acquiring the cross-process lock.
+        # The service reads the installed release after acquiring the per-bot
+        # cross-process lock, avoiding a stale version read racing an update.
+        result = deployment_service(request).update_configuration(
+            manifest, payload.environment
         )
-        result = deployment_service(request).update(manifest, payload.environment)
         return BotInstallResponse(**result)
 
     @app.get("/api/v1/bots/{bot_id}/releases", tags=["bots"])
@@ -228,6 +261,12 @@ def create_app(
     )
     def update_bot(bot_id: str, payload: BotUpdateRequest, request: Request):
         manifest = registry(request).get(bot_id)
+        current = request.app.state.state_store_factory().get_current(bot_id)
+        if current is None:
+            return JSONResponse(
+                status_code=404,
+                content={"detail": f"Bot not installed: {bot_id}"},
+            )
         if manifest.release_repository is None:
             return JSONResponse(
                 status_code=409,
@@ -249,7 +288,6 @@ def create_app(
         )
         result = deployment_service(request).update(target_manifest, payload.environment)
         return BotInstallResponse(**result)
-
     @app.post(
         "/api/v1/bots/{bot_id}/rollback",
         response_model=BotInstallResponse,
@@ -299,7 +337,7 @@ def create_app(
         tags=["containers"],
     )
     def start_container(container_id: str, request: Request):
-        return runtime(request).start(container_id)
+        return mutate_container(request, container_id, "start")
 
     @app.post(
         "/api/v1/containers/{container_id}/stop",
@@ -307,7 +345,7 @@ def create_app(
         tags=["containers"],
     )
     def stop_container(container_id: str, request: Request):
-        return runtime(request).stop(container_id)
+        return mutate_container(request, container_id, "stop")
 
     @app.post(
         "/api/v1/containers/{container_id}/restart",
@@ -315,7 +353,7 @@ def create_app(
         tags=["containers"],
     )
     def restart_container(container_id: str, request: Request):
-        return runtime(request).restart(container_id)
+        return mutate_container(request, container_id, "restart")
 
     @app.get(
         "/api/v1/containers/{container_id}/logs",

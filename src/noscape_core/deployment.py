@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -31,16 +34,66 @@ class BotOperationInProgress(RuntimeError):
 
 
 @contextmanager
-def _bot_operation(bot_id: str):
-    """Serialize mutating operations for one bot within this Core process."""
+def _bot_operation(bot_id: str, state_store: Any | None = None):
+    """Serialize a bot operation in-process and across Core processes."""
     with _operation_locks_guard:
         lock = _operation_locks.setdefault(bot_id, threading.Lock())
     if not lock.acquire(blocking=False):
         raise BotOperationInProgress(bot_id)
+
+    lock_file = None
     try:
+        database_path = getattr(state_store, "database_path", None)
+        if database_path and database_path != ":memory:":
+            lock_dir = Path(f"{database_path}.locks")
+            lock_name = hashlib.sha256(bot_id.encode("utf-8")).hexdigest() + ".lock"
+            try:
+                lock_dir.mkdir(parents=True, exist_ok=True)
+                lock_file = (lock_dir / lock_name).open("a+b")
+            except OSError as exc:
+                raise DeploymentStateUnavailable(
+                    "Unable to open the persistent bot operation lock"
+                ) from exc
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock_file.seek(0, os.SEEK_END)
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                lock_file.close()
+                lock_file = None
+                if exc.errno in (11, 13, 36):
+                    raise BotOperationInProgress(bot_id) from exc
+                raise DeploymentStateUnavailable(
+                    "Unable to acquire the persistent bot operation lock"
+                ) from exc
         yield
     finally:
-        lock.release()
+        try:
+            if lock_file is not None:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                finally:
+                    lock_file.close()
+        finally:
+            lock.release()
 
 
 class BotAlreadyInstalled(RuntimeError):
@@ -70,10 +123,129 @@ class BotDeploymentService:
         self.client = client
         self.state_store = state_store
 
+    def reconcile_startup(self) -> dict[str, int]:
+        """Restore SQLite's last committed deployment before the API serves traffic.
+
+        Containers are never deleted here. For each recorded bot, non-current
+        managed containers are stopped and verified before the committed
+        container is started. Missing or mismatched committed containers fail
+        closed and require manual recovery.
+        """
+        store = self._require_store()
+        deployments = store.list_current()
+        committed_bot_ids = {deployment["bot_id"] for deployment in deployments}
+        summary = {
+            "bots": 0,
+            "stopped_uncommitted": 0,
+            "restarted_committed": 0,
+            "stopped_unrecorded": 0,
+        }
+        for deployment in deployments:
+            bot_id = deployment["bot_id"]
+            with _bot_operation(bot_id, store):
+                try:
+                    current = self._get_owned_container(
+                        deployment["container_id"], bot_id, expected=deployment
+                    )
+                    containers = self.client.containers.list(
+                        all=True,
+                        filters={"label": [
+                            f"{MANAGED_LABEL}=true",
+                            f"{BOT_ID_LABEL}={bot_id}",
+                        ]},
+                    )
+                    current_found = False
+                    for container in containers:
+                        labels = getattr(container, "labels", None) or (
+                            (container.attrs or {}).get("Config", {}).get("Labels") or {}
+                        )
+                        if (
+                            labels.get(MANAGED_LABEL) != "true"
+                            or labels.get(BOT_ID_LABEL) != bot_id
+                            or not labels.get(BOT_VERSION_LABEL)
+                            or not labels.get(IMAGE_DIGEST_LABEL)
+                        ):
+                            raise DockerOperationFailed(
+                                "A bot container has incomplete ownership metadata"
+                            )
+                        if container.id == deployment["container_id"]:
+                            current_found = True
+                            continue
+                        container.reload()
+                        if self._status(container) == "running":
+                            container.stop(timeout=10)
+                            container.reload()
+                            if self._status(container) == "running":
+                                raise DockerOperationFailed(
+                                    "An uncommitted bot container could not be stopped"
+                                )
+                            summary["stopped_uncommitted"] += 1
+
+                    if not current_found:
+                        raise DockerOperationFailed(
+                            "The committed bot container is missing from Docker"
+                        )
+                    current.reload()
+                    if self._status(current) != "running":
+                        current.start()
+                        current.reload()
+                        if self._status(current) != "running":
+                            raise DockerOperationFailed(
+                                "The committed bot container could not be restarted"
+                            )
+                        summary["restarted_committed"] += 1
+                    summary["bots"] += 1
+                except (DockerOperationFailed, DeploymentStateUnavailable):
+                    raise
+                except Exception as exc:
+                    raise DockerOperationFailed(
+                        "Startup deployment reconciliation failed; manual recovery may be required"
+                    ) from exc
+
+        # A first install can be interrupted after Docker starts the container
+        # but before SQLite commits it. Stop such unrecorded managed containers,
+        # but never remove them or their volumes automatically.
+        try:
+            unrecorded = self.client.containers.list(
+                all=True, filters={"label": [f"{MANAGED_LABEL}=true"]}
+            )
+            for container in unrecorded:
+                labels = getattr(container, "labels", None) or (
+                    (container.attrs or {}).get("Config", {}).get("Labels") or {}
+                )
+                bot_id = labels.get(BOT_ID_LABEL)
+                if (
+                    labels.get(MANAGED_LABEL) != "true"
+                    or not bot_id
+                    or not labels.get(BOT_VERSION_LABEL)
+                    or not labels.get(IMAGE_DIGEST_LABEL)
+                ):
+                    raise DockerOperationFailed(
+                        "A managed container has incomplete ownership metadata"
+                    )
+                if bot_id in committed_bot_ids:
+                    continue
+                container.reload()
+                if self._status(container) == "running":
+                    container.stop(timeout=10)
+                    container.reload()
+                    if self._status(container) == "running":
+                        raise DockerOperationFailed(
+                            "An unrecorded managed container could not be stopped"
+                        )
+                    summary["stopped_unrecorded"] += 1
+        except DockerOperationFailed:
+            raise
+        except Exception as exc:
+            raise DockerOperationFailed(
+                "Unrecorded managed containers could not be reconciled safely"
+            ) from exc
+        return summary
+
     def install(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
-        with _bot_operation(manifest.bot_id):
+        with _bot_operation(manifest.bot_id, self.state_store):
             return self._install_locked(manifest, supplied_environment)
 
     def _install_locked(
@@ -129,8 +301,22 @@ class BotDeploymentService:
     def update(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
-        with _bot_operation(manifest.bot_id):
+        with _bot_operation(manifest.bot_id, self.state_store):
             return self._update_locked(manifest, supplied_environment)
+
+    def update_configuration(
+        self, manifest: BotManifest, supplied_environment: dict[str, str]
+    ) -> dict[str, str]:
+        """Apply configuration to the latest installed release under its bot lock."""
+        with _bot_operation(manifest.bot_id, self.state_store):
+            store = self._require_store()
+            current = store.get_current(manifest.bot_id)
+            if current is None:
+                raise BotNotInstalled(manifest.bot_id)
+            installed_manifest = manifest.model_copy(
+                update={"version": current["version"], "image": current["image"]}
+            )
+            return self._update_locked(installed_manifest, supplied_environment)
 
     def _update_locked(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
@@ -189,27 +375,59 @@ class BotDeploymentService:
             )
             return self._result(manifest, candidate, digest)
         except Exception as exc:
+            candidate_cleanup_error = None
             if candidate is not None:
                 try:
                     candidate.remove(force=True)
-                except Exception:
-                    pass
+                except Exception as remove_exc:
+                    # Removal can fail after Docker has accepted a start request.
+                    # Explicitly stop and inspect the candidate before restoring old.
+                    try:
+                        candidate.stop(timeout=10)
+                        candidate.reload()
+                        if self._status(candidate) == "running":
+                            raise DockerOperationFailed(
+                                "Candidate container is still running after stop request"
+                            )
+                    except Exception as stop_exc:
+                        candidate_cleanup_error = stop_exc
+                    else:
+                        candidate_cleanup_error = remove_exc
+
+            previous_restore_error = None
             if old_container is not None and old_was_stopped:
                 try:
                     old_container.start()
                     old_container.reload()
+                    if self._status(old_container) != "running":
+                        raise DockerOperationFailed(
+                            "Previous container did not return to running state"
+                        )
                 except Exception as restore_exc:
-                    raise DockerOperationFailed(
-                        "Update failed and the previous bot could not be restarted"
-                    ) from restore_exc
+                    previous_restore_error = restore_exc
+
+            if candidate_cleanup_error is not None or previous_restore_error is not None:
+                details = []
+                if candidate_cleanup_error is not None:
+                    details.append("candidate cleanup incomplete")
+                if previous_restore_error is not None:
+                    details.append("previous deployment restoration failed")
+                raise DockerOperationFailed(
+                    "Update failed and recovery is incomplete: "
+                    + "; ".join(details)
+                    + ". Inspect both containers before retrying."
+                ) from (previous_restore_error or candidate_cleanup_error)
+
             if isinstance(exc, (BotNotInstalled, InvalidBotConfiguration, DockerOperationFailed)):
                 raise
             if isinstance(exc, DockerException):
-                raise DockerOperationFailed("Docker update operation failed") from exc
+                raise DockerOperationFailed(
+                    "Docker update operation failed; previous version restored"
+                ) from exc
             raise DockerOperationFailed("Bot update failed; previous version restored") from exc
 
     def rollback(self, bot_id: str) -> dict[str, str]:
-        with _bot_operation(bot_id):
+        with _bot_operation(bot_id, self.state_store):
             return self._rollback_locked(bot_id)
 
     def _rollback_locked(self, bot_id: str) -> dict[str, str]:
@@ -225,6 +443,7 @@ class BotDeploymentService:
         current_container = None
         previous_container = None
         current_was_stopped = False
+        previous_start_attempted = False
         try:
             current_container = self._get_owned_container(
                 current["container_id"], bot_id, expected=current
@@ -241,6 +460,7 @@ class BotDeploymentService:
                 current_container.stop(timeout=10)
                 current_was_stopped = True
 
+            previous_start_attempted = True
             previous_container.start()
             previous_container.reload()
             if self._status(previous_container) != "running":
@@ -266,19 +486,44 @@ class BotDeploymentService:
                 "state": "running",
             }
         except Exception as exc:
-            if previous_container is not None:
+            recovery_errors = []
+
+            # Only stop the previous deployment if this rollback attempted to
+            # start it. In particular, never stop a container merely because
+            # inspection found it already running before the operation began.
+            if previous_container is not None and previous_start_attempted:
+                stop_error = None
                 try:
                     previous_container.stop(timeout=10)
-                except Exception:
-                    pass
+                except Exception as stop_exc:
+                    stop_error = stop_exc
+                try:
+                    previous_container.reload()
+                    if self._status(previous_container) == "running":
+                        recovery_errors.append(
+                            stop_error
+                            or DockerOperationFailed(
+                                "Previous deployment is still running after rollback recovery"
+                            )
+                        )
+                except Exception as inspect_exc:
+                    recovery_errors.append(inspect_exc)
+
             if current_container is not None and current_was_stopped:
                 try:
                     current_container.start()
                     current_container.reload()
+                    if self._status(current_container) != "running":
+                        raise DockerOperationFailed(
+                            "Current deployment did not return to running state"
+                        )
                 except Exception as restore_exc:
-                    raise DockerOperationFailed(
-                        "Rollback failed and the current bot could not be restarted"
-                    ) from restore_exc
+                    recovery_errors.append(restore_exc)
+
+            if recovery_errors:
+                raise DockerOperationFailed(
+                    "Rollback failed and recovery is incomplete; inspect both deployments"
+                ) from recovery_errors[0]
             if isinstance(exc, (BotNotInstalled, NoRollbackAvailable, DockerOperationFailed)):
                 raise
             if isinstance(exc, DockerException):

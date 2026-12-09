@@ -169,3 +169,56 @@ def test_release_client_ignores_invalid_semver_tags(monkeypatch, tag):
     )
 
     assert [item["tag"] for item in releases] == ["v1.2.3-rc.1"]
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://api.github.com",
+        "http://127.0.0.1:12345",
+        "http://localhost:12345",
+        "http://[::1]:12345",
+    ],
+)
+def test_release_client_accepts_official_or_loopback_api_base(api_base):
+    client = GitHubReleaseClient(api_base=api_base)
+    assert client.api_base == api_base
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "https://example.com",
+        "https://api.github.com.evil.example",
+        "http://example.com",
+        "http://127.0.0.1.evil.example",
+        "https://user@api.github.com",
+        "https://api.github.com:8443",
+        "https://api.github.com/other",
+        "https://api.github.com/?redirect=example.com",
+        "https://api.github.com/#fragment",
+        "http://127.0.0.1:invalid",
+    ],
+)
+def test_release_client_rejects_untrusted_api_base(api_base):
+    with pytest.raises(ReleaseProviderError, match="API base"):
+        GitHubReleaseClient(api_base=api_base)
+
+
+def test_release_client_uses_loopback_api_base_for_local_fixture(monkeypatch):
+    payload = [{"tag_name": "v1.2.3", "draft": False, "prerelease": False}]
+    requests = []
+
+    def fake_urlopen(request, **_kwargs):
+        requests.append(request.full_url)
+        return FakeResponse(payload)
+
+    monkeypatch.setattr("noscape_core.releases.urlopen", fake_urlopen)
+    client = GitHubReleaseClient(api_base="http://127.0.0.1:12345")
+
+    releases = client.list_releases("vzsca/sample-bot")
+
+    assert [item["version"] for item in releases] == ["1.2.3"]
+    assert requests == [
+        "http://127.0.0.1:12345/repos/vzsca/sample-bot/releases?per_page=100"
+    ]

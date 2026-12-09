@@ -1,8 +1,10 @@
 import json
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
+from noscape_core.deployment import _bot_operation
 from noscape_core.registry import ManifestRegistry
 
 
@@ -21,6 +23,9 @@ class FakeRuntime:
                 "created": None,
             }
         ]
+
+    def get_managed(self, container_id):
+        return SimpleNamespace(labels={"io.noscape.bot-id": "sample-bot"})
 
     def start(self, container_id):
         return {"id": container_id, "name": "sample-bot", "state": "running", "action": "start"}
@@ -55,12 +60,27 @@ def test_list_containers_returns_managed_containers():
 
 
 def test_container_action_route():
-    client = TestClient(create_app(lambda: FakeRuntime()))
+    client = TestClient(create_app(
+        lambda: FakeRuntime(),
+        state_store_factory=lambda: SimpleNamespace(database_path=":memory:"),
+    ))
 
     response = client.post("/api/v1/containers/abc123/stop")
 
     assert response.status_code == 200
     assert response.json()["action"] == "stop"
+
+
+def test_manual_container_action_conflicts_with_active_bot_operation(tmp_path):
+    store = SimpleNamespace(database_path=":memory:")
+    app = create_app(
+        lambda: FakeRuntime(),
+        state_store_factory=lambda: store,
+    )
+    with _bot_operation("sample-bot", store):
+        response = TestClient(app).post("/api/v1/containers/abc123/stop")
+
+    assert response.status_code == 409
 
 
 def test_logs_tail_is_bounded():
@@ -103,6 +123,9 @@ class FakeDeploymentService:
     def update(self, manifest, environment):
         assert environment == {}
         return self._result(manifest.bot_id, manifest.version)
+
+    def update_configuration(self, manifest, environment):
+        return self.update(manifest, environment)
 
     def rollback(self, bot_id):
         return self._result(bot_id, "1.2.3")
@@ -215,11 +238,16 @@ def test_configuration_update_keeps_installed_release_when_catalogue_is_older(tm
     )
 
     class CapturingDeploymentService(FakeDeploymentService):
-        def update(self, target_manifest, environment):
-            assert target_manifest.version == "2.0.0"
-            assert target_manifest.image == "ghcr.io/vzsca/sample-bot:2.0.0"
+        def update_configuration(self, target_manifest, environment):
+            current = store.get_current(target_manifest.bot_id)
+            assert current is not None
+            installed_manifest = target_manifest.model_copy(
+                update={"version": current["version"], "image": current["image"]}
+            )
+            assert installed_manifest.version == "2.0.0"
+            assert installed_manifest.image == "ghcr.io/vzsca/sample-bot:2.0.0"
             assert environment == {"OWNER_ID": "new-owner"}
-            return self._result(target_manifest.bot_id, target_manifest.version)
+            return self._result(installed_manifest.bot_id, installed_manifest.version)
 
     app = create_app(
         lambda: FakeRuntime(),
@@ -358,11 +386,24 @@ def test_update_endpoint_only_accepts_published_release(tmp_path):
         "release_repository": "vzsca/sample-bot",
     }
     (tmp_path / "sample-bot.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from noscape_core.state_store import DeploymentStore
+
+    store = DeploymentStore(tmp_path / "deployments.db")
+    store.record_deployment(
+        bot_id="sample-bot",
+        container_id="container-12",
+        container_name="noscape-sample-bot-1.2.3",
+        version="1.2.3",
+        image="ghcr.io/vzsca/sample-bot:1.2.3",
+        image_digest="sha256:abc123",
+        volume_names=[],
+    )
     app = create_app(
         lambda: FakeRuntime(),
         lambda: ManifestRegistry(tmp_path),
         lambda runtime: FakeDeploymentService(runtime),
         release_client_factory=FakeReleaseClient,
+        state_store_factory=lambda: store,
     )
     client = TestClient(app)
 
