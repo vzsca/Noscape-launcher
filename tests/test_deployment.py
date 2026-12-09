@@ -735,7 +735,7 @@ def test_startup_reconciliation_stops_uncommitted_candidate_and_restores_committ
 
     result = BotDeploymentService(docker, store).reconcile_startup()
 
-    assert result == {"bots": 1, "stopped_uncommitted": 1, "restarted_committed": 1}
+    assert result == {"bots": 1, "stopped_uncommitted": 1, "restarted_committed": 1, "stopped_unrecorded": 0}
     assert candidate.attrs["State"]["Status"] == "exited"
     assert committed.attrs["State"]["Status"] == "running"
 
@@ -757,3 +757,15 @@ def test_startup_reconciliation_fails_closed_when_committed_container_is_missing
 
     with pytest.raises(DockerOperationFailed, match="manual recovery"):
         BotDeploymentService(docker, store).reconcile_startup()
+
+
+def test_startup_reconciliation_stops_unrecorded_install_without_deleting_it():
+    orphan = FakeReconcileContainer("orphan", "1.0.0", "sha256:orphan", "running")
+    store = SimpleNamespace(database_path=":memory:", list_current=lambda: [])
+    docker = SimpleNamespace(containers=FakeReconcileContainers([orphan]))
+
+    result = BotDeploymentService(docker, store).reconcile_startup()
+
+    assert result["stopped_unrecorded"] == 1
+    assert orphan.attrs["State"]["Status"] == "exited"
+    assert not getattr(orphan, "removed", False)
