@@ -151,6 +151,14 @@ class DeploymentStore:
                 (bot_id, action, *values),
             )
 
+    def list_current(self) -> list[dict[str, Any]]:
+        """Return all authoritative deployments for startup reconciliation."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM deployments ORDER BY bot_id"
+            ).fetchall()
+        return [self._serialize(row) for row in rows]  # type: ignore[misc]
+
     def get_current(self, bot_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
