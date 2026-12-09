@@ -606,7 +606,7 @@ impl DeploymentStore {
 #[cfg(test)]
 mod tests {
     use super::{DeploymentStore, DeploymentWrite};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use tempfile::tempdir;
 
     #[tokio::test]
