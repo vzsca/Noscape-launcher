@@ -215,17 +215,22 @@ class DeploymentStore:
             # The Core must be stopped. Never continue if a WAL checkpoint cannot
             # complete: deleting sidecars in that state could discard committed data.
             try:
+                # Validate read-only first. Opening a corrupt file in writable
+                # SQLite mode can rewrite its header before integrity_check fails.
+                with sqlite3.connect(
+                    f"file:{database}?mode=ro", uri=True, timeout=5.0
+                ) as inspection:
+                    active_result = inspection.execute("PRAGMA integrity_check").fetchone()
+                    if not active_result or active_result[0] != "ok":
+                        raise DatabaseIntegrityError(
+                            "Active database failed integrity_check; refusing to replace it"
+                        )
                 with sqlite3.connect(database, timeout=5.0) as active:
                     checkpoint = active.execute("PRAGMA wal_checkpoint(FULL)").fetchone()
                     if checkpoint and checkpoint[0] != 0:
                         raise DatabaseIntegrityError(
                             "Active database WAL checkpoint is busy; stop all Core "
                             "processes and retry restoration"
-                        )
-                    active_result = active.execute("PRAGMA integrity_check").fetchone()
-                    if not active_result or active_result[0] != "ok":
-                        raise DatabaseIntegrityError(
-                            "Active database failed integrity_check; refusing to replace it"
                         )
                     # SQLite's backup API captures a consistent snapshot, including
                     # committed WAL content, instead of copying a possibly stale main file.
