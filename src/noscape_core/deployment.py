@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -31,15 +34,56 @@ class BotOperationInProgress(RuntimeError):
 
 
 @contextmanager
-def _bot_operation(bot_id: str):
-    """Serialize mutating operations for one bot within this Core process."""
+def _bot_operation(bot_id: str, state_store: Any | None = None):
+    """Serialize a bot operation in-process and across Core processes."""
     with _operation_locks_guard:
         lock = _operation_locks.setdefault(bot_id, threading.Lock())
     if not lock.acquire(blocking=False):
         raise BotOperationInProgress(bot_id)
+
+    lock_file = None
     try:
+        database_path = getattr(state_store, "database_path", None)
+        if database_path and database_path != ":memory:":
+            lock_dir = Path(f"{database_path}.locks")
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            lock_name = hashlib.sha256(bot_id.encode("utf-8")).hexdigest() + ".lock"
+            lock_file = (lock_dir / lock_name).open("a+b")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock_file.seek(0, os.SEEK_END)
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                lock_file.close()
+                lock_file = None
+                if exc.errno in (11, 13, 36):
+                    raise BotOperationInProgress(bot_id) from exc
+                raise DeploymentStateUnavailable(
+                    "Unable to acquire the persistent bot operation lock"
+                ) from exc
         yield
     finally:
+        if lock_file is not None:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
         lock.release()
 
 
@@ -73,7 +117,7 @@ class BotDeploymentService:
     def install(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
-        with _bot_operation(manifest.bot_id):
+        with _bot_operation(manifest.bot_id, self.state_store):
             return self._install_locked(manifest, supplied_environment)
 
     def _install_locked(
@@ -241,7 +285,7 @@ class BotDeploymentService:
             raise DockerOperationFailed("Bot update failed; previous version restored") from exc
 
     def rollback(self, bot_id: str) -> dict[str, str]:
-        with _bot_operation(bot_id):
+        with _bot_operation(bot_id, self.state_store):
             return self._rollback_locked(bot_id)
 
     def _rollback_locked(self, bot_id: str) -> dict[str, str]:
