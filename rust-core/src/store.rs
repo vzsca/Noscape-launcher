@@ -982,6 +982,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connect_recovers_database_displaced_by_interrupted_restore() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(path).await.expect("initialize");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-1",
+            container_name: "noscape-sample-bot", version: "1.0.0",
+            image: "ghcr.io/vzsca/sample-bot:1.0.0", image_digest: "sha256:one",
+            volume_names: &[], status: "running", action: "install",
+        }).await.expect("record deployment");
+        drop(store);
+
+        let displaced = PathBuf::from(format!("{path}.restore.old"));
+        std::fs::rename(&database, &displaced).expect("simulate interrupted promotion");
+        assert!(!database.exists());
+
+        let recovered = DeploymentStore::connect(path).await.expect("recover before opening");
+        assert_eq!(
+            recovered.get_current("sample-bot").await.expect("read recovered")
+                .expect("deployment exists").version,
+            "1.0.0"
+        );
+        assert!(database.is_file());
+        assert!(!displaced.exists());
+    }
+
+    #[tokio::test]
     async fn missing_deployment_returns_none_and_history_is_empty() {
         let store = DeploymentStore::connect(":memory:")
             .await
