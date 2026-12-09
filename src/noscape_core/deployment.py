@@ -492,15 +492,19 @@ class BotDeploymentService:
             # start it. In particular, never stop a container merely because
             # inspection found it already running before the operation began.
             if previous_container is not None and previous_start_attempted:
+                stop_error = None
                 try:
                     previous_container.stop(timeout=10)
                 except Exception as stop_exc:
-                    recovery_errors.append(stop_exc)
+                    stop_error = stop_exc
                 try:
                     previous_container.reload()
                     if self._status(previous_container) == "running":
-                        raise DockerOperationFailed(
-                            "Previous deployment is still running after rollback recovery"
+                        recovery_errors.append(
+                            stop_error
+                            or DockerOperationFailed(
+                                "Previous deployment is still running after rollback recovery"
+                            )
                         )
                 except Exception as inspect_exc:
                     recovery_errors.append(inspect_exc)
