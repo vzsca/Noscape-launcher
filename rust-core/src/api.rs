@@ -1,6 +1,6 @@
 use crate::{
     docker::{ContainerAction, ContainerLogs, ContainerSummary, DeploymentIdentity, DockerRuntime, DockerRuntimeError},
-    deployment::{try_lock_bot, validate_environment, merge_update_environment, DeploymentError},
+    deployment::{try_lock_bot, try_lock_bot_file, validate_environment, merge_update_environment, DeploymentError},
     store::{DeploymentHistoryEntry, DeploymentRecord, DeploymentStore, DeploymentWrite, StoreError},
     releases::{GitHubReleaseClient, ReleaseError, ReleaseInfo},
     manifest::BotManifest,
@@ -25,6 +25,7 @@ use std::{
 pub struct AppState {
     pub docker: Arc<DockerRuntime>,
     pub manifest_dir: PathBuf,
+    pub lock_dir: PathBuf,
     pub store: Arc<DeploymentStore>,
     pub releases: Arc<GitHubReleaseClient>,
 }
@@ -307,6 +308,8 @@ async fn install_bot(
     Json(request): Json<InstallRequest>,
 ) -> Result<(StatusCode, Json<BotInstallResponse>), ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -632,6 +635,8 @@ impl ApiError {
                 Self::new(StatusCode::UNPROCESSABLE_ENTITY, "A required bot setting is missing"),
             DeploymentError::OperationInProgress =>
                 Self::new(StatusCode::CONFLICT, "Another operation is already running for this bot"),
+            DeploymentError::LockUnavailable =>
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, "Bot operation locking is unavailable"),
             DeploymentError::VolumeContractChanged =>
                 Self::new(StatusCode::CONFLICT, "Persistent volume definitions changed; automatic update is blocked"),
         }
