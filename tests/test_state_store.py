@@ -159,3 +159,51 @@ def test_database_schema_version_is_recorded_and_newer_versions_are_rejected(tmp
 
     with pytest.raises(UnsupportedDatabaseVersion, match="newer than supported"):
         DeploymentStore(database)
+
+
+
+def test_backup_history_lists_verified_snapshots_and_restores_offline(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "noscape.db"
+    first = DeploymentStore(database)
+    first.record_deployment(**deployment(version="1.0.0"))
+    DeploymentStore(database)  # creates the first verified archive
+
+    second = DeploymentStore(database)
+    second.record_deployment(**deployment(
+        version="2.0.0",
+        container_id="container-2",
+        image="ghcr.io/vzsca/sample-bot:2.0.0",
+        image_digest="sha256:def456",
+        action="update",
+    ))
+    DeploymentStore(database)  # archives the second state
+
+    backups = DeploymentStore.list_backups(database)
+    archived = [item for item in backups if item["name"].endswith(".sqlite3")]
+    assert len(archived) >= 2
+    assert all(item["valid"] for item in backups)
+    oldest = sorted(archived, key=lambda item: item["name"])[0]
+
+    result = DeploymentStore.restore_backup(database, oldest["name"])
+
+    assert result["restored_from"] == oldest["name"]
+    assert (tmp_path / "noscape.db.pre-restore").is_file()
+    restored = DeploymentStore(database)
+    assert restored.get_current("sample-bot")["version"] == "1.0.0"
+    with sqlite3.connect(tmp_path / "noscape.db.pre-restore") as connection:
+        assert connection.execute(
+            "SELECT version FROM deployments WHERE bot_id = 'sample-bot'"
+        ).fetchone()[0] == "2.0.0"
+
+
+def test_restore_rejects_path_traversal_and_unknown_backups(tmp_path):
+    import pytest
+
+    database = tmp_path / "noscape.db"
+    DeploymentStore(database)
+    with pytest.raises(ValueError, match="plain filename"):
+        DeploymentStore.restore_backup(database, "../outside.sqlite3")
+    with pytest.raises(FileNotFoundError):
+        DeploymentStore.restore_backup(database, "missing.sqlite3")
