@@ -73,10 +73,14 @@ def create_app(
         @app.on_event("startup")
         def reconcile_persisted_deployments() -> None:
             store = app.state.state_store_factory()
-            if not store.list_current():
-                return
             docker_runtime = app.state.runtime_factory()
             app.state.runtime = docker_runtime
+            if not docker_runtime.ping():
+                if store.list_current():
+                    raise RuntimeError(
+                        "Docker is unavailable while persisted deployments require reconciliation"
+                    )
+                return
             summary = BotDeploymentService(
                 docker_runtime._get_client(), store
             ).reconcile_startup()
