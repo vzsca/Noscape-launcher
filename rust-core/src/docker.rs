@@ -836,6 +836,44 @@ impl DockerRuntime {
         Ok(result)
     }
 
+    /// Inspect every Noscape-managed container, including stopped containers.
+    #[allow(deprecated)]
+    pub async fn list_all_managed_containers(
+        &self,
+    ) -> Result<Vec<ManagedBotContainer>, DockerRuntimeError> {
+        let mut filters = HashMap::new();
+        filters.insert("label".to_owned(), vec![format!("{MANAGED_LABEL}=true")]);
+        let containers = self.client.list_containers(Some(ListContainersOptions::<String> {
+            all: true,
+            filters,
+            ..Default::default()
+        })).await.map_err(DockerRuntimeError::Unavailable)?;
+
+        let mut result = Vec::with_capacity(containers.len());
+        for summary in containers {
+            let id = summary.id.ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let inspected = self.inspect_managed(&id).await?;
+            let labels = inspected.config.as_ref().and_then(|config| config.labels.as_ref());
+            let bot_id = labels.and_then(|values| values.get(BOT_ID_LABEL))
+                .cloned().filter(|value| !value.is_empty())
+                .ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let version = labels.and_then(|values| values.get(BOT_VERSION_LABEL))
+                .cloned().ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let image_digest = labels.and_then(|values| values.get(IMAGE_DIGEST_LABEL))
+                .cloned().ok_or(DockerRuntimeError::InvalidContainerMetadata)?;
+            let state = inspected.state.and_then(|value| value.status)
+                .map(|value| value.to_string()).unwrap_or_else(|| "unknown".to_owned());
+            result.push(ManagedBotContainer {
+                bot_id,
+                id: inspected.id.unwrap_or(id),
+                version,
+                image_digest,
+                state,
+            });
+        }
+        Ok(result)
+    }
+
     /// Inspect every Noscape container belonging to one bot, including stopped containers.
     pub async fn list_bot_containers(
         &self,
