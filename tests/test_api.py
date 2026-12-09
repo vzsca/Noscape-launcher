@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from noscape_core.api import create_app
+from noscape_core.deployment import _bot_operation
 from noscape_core.registry import ManifestRegistry
 
 
@@ -68,6 +69,18 @@ def test_container_action_route():
 
     assert response.status_code == 200
     assert response.json()["action"] == "stop"
+
+
+def test_manual_container_action_conflicts_with_active_bot_operation(tmp_path):
+    store = SimpleNamespace(database_path=":memory:")
+    app = create_app(
+        lambda: FakeRuntime(),
+        state_store_factory=lambda: store,
+    )
+    with _bot_operation("sample-bot", store):
+        response = TestClient(app).post("/api/v1/containers/abc123/stop")
+
+    assert response.status_code == 409
 
 
 def test_logs_tail_is_bounded():
