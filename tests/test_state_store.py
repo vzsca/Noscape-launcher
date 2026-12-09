@@ -109,3 +109,53 @@ def test_failed_history_insert_rolls_back_current_deployment(tmp_path):
 
     assert store.get_current("sample-bot") is None
     assert store.list_history("sample-bot") == []
+
+
+
+def test_reopening_store_creates_verified_consistent_backup(tmp_path):
+    import sqlite3
+
+    database = tmp_path / "noscape.db"
+    first = DeploymentStore(database)
+    first.record_deployment(**deployment())
+
+    reopened = DeploymentStore(database)
+
+    backup = tmp_path / "noscape.db.backup"
+    assert reopened.get_current("sample-bot")["version"] == "1.2.3"
+    assert backup.is_file()
+    with sqlite3.connect(backup) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert connection.execute(
+            "SELECT version FROM deployments WHERE bot_id = 'sample-bot'"
+        ).fetchone()[0] == "1.2.3"
+
+
+def test_corrupt_database_fails_closed_without_overwriting_existing_backup(tmp_path):
+    import pytest
+    from noscape_core.state_store import DatabaseIntegrityError
+
+    database = tmp_path / "noscape.db"
+    backup = tmp_path / "noscape.db.backup"
+    backup.write_bytes(b"known-good-backup")
+    database.write_bytes(b"not a sqlite database")
+
+    with pytest.raises(DatabaseIntegrityError, match="no automatic restore"):
+        DeploymentStore(database)
+
+    assert backup.read_bytes() == b"known-good-backup"
+
+
+def test_database_schema_version_is_recorded_and_newer_versions_are_rejected(tmp_path):
+    import sqlite3
+    import pytest
+    from noscape_core.state_store import UnsupportedDatabaseVersion
+
+    database = tmp_path / "noscape.db"
+    DeploymentStore(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        connection.execute("PRAGMA user_version = 99")
+
+    with pytest.raises(UnsupportedDatabaseVersion, match="newer than supported"):
+        DeploymentStore(database)
