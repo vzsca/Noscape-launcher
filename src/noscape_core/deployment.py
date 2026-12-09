@@ -132,8 +132,15 @@ class BotDeploymentService:
         closed and require manual recovery.
         """
         store = self._require_store()
-        summary = {"bots": 0, "stopped_uncommitted": 0, "restarted_committed": 0}
-        for deployment in store.list_current():
+        deployments = store.list_current()
+        committed_bot_ids = {deployment["bot_id"] for deployment in deployments}
+        summary = {
+            "bots": 0,
+            "stopped_uncommitted": 0,
+            "restarted_committed": 0,
+            "stopped_unrecorded": 0,
+        }
+        for deployment in deployments:
             bot_id = deployment["bot_id"]
             with _bot_operation(bot_id, store):
                 try:
@@ -194,6 +201,45 @@ class BotDeploymentService:
                     raise DockerOperationFailed(
                         "Startup deployment reconciliation failed; manual recovery may be required"
                     ) from exc
+
+        # A first install can be interrupted after Docker starts the container
+        # but before SQLite commits it. Stop such unrecorded managed containers,
+        # but never remove them or their volumes automatically.
+        try:
+            unrecorded = self.client.containers.list(
+                all=True, filters={"label": f"{MANAGED_LABEL}=true"}
+            )
+            for container in unrecorded:
+                labels = getattr(container, "labels", None) or (
+                    (container.attrs or {}).get("Config", {}).get("Labels") or {}
+                )
+                bot_id = labels.get(BOT_ID_LABEL)
+                if (
+                    labels.get(MANAGED_LABEL) != "true"
+                    or not bot_id
+                    or not labels.get(BOT_VERSION_LABEL)
+                    or not labels.get(IMAGE_DIGEST_LABEL)
+                ):
+                    raise DockerOperationFailed(
+                        "A managed container has incomplete ownership metadata"
+                    )
+                if bot_id in committed_bot_ids:
+                    continue
+                container.reload()
+                if self._status(container) == "running":
+                    container.stop(timeout=10)
+                    container.reload()
+                    if self._status(container) == "running":
+                        raise DockerOperationFailed(
+                            "An unrecorded managed container could not be stopped"
+                        )
+                    summary["stopped_unrecorded"] += 1
+        except DockerOperationFailed:
+            raise
+        except Exception as exc:
+            raise DockerOperationFailed(
+                "Unrecorded managed containers could not be reconciled safely"
+            ) from exc
         return summary
 
     def install(
