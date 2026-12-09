@@ -54,6 +54,7 @@ pub fn try_lock_bot_file(lock_dir: &Path, bot_id: &str) -> Result<File, Deployme
     let lock_path = lock_dir.join(format!("{digest:x}.lock"));
     let file = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(lock_path)
