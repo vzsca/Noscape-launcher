@@ -941,11 +941,15 @@ mod tests {
             image: "ghcr.io/vzsca/sample-bot:1.0.0", image_digest: "sha256:one",
             volume_names: &[], status: "running", action: "install",
         }).await.expect("record deployment");
-        drop(store);
+        store.pool.close().await;
+
         // Backups are produced when an existing database is reopened.
         let reopened = DeploymentStore::connect(path).await.expect("create verified backup");
-        drop(reopened);
+        reopened.pool.close().await;
 
+        // Ensure every SQLite handle is closed before replacing the active file
+        // with deliberately corrupt bytes; otherwise a lingering connection may
+        // flush its cached pages back to the path after the write.
         let corrupt = b"corrupt-active-database";
         std::fs::write(&database, corrupt).expect("corrupt active database");
         let error = DeploymentStore::restore_backup(path, "noscape.db.backup")
