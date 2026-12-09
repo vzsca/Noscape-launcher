@@ -106,19 +106,6 @@ async fn reconcile_startup(
         }
     }
 
-    // An install interrupted before its SQLite commit has no authoritative
-    // deployment row. Stop such managed containers without deleting them or
-    // touching their volumes; they require an explicit reinstall/recovery.
-    for container in docker.list_all_managed_containers().await? {
-        if !committed_bot_ids.contains(&container.bot_id) {
-            tracing::warn!(
-                bot_id = %container.bot_id,
-                container_id = %container.id,
-                "Stopping an unrecorded managed container; preserving container and volumes for manual recovery"
-            );
-            docker.ensure_container_running(&container.id, false).await?;
-        }
-    }
     Ok(())
 }
 
