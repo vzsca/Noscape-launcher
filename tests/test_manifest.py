@@ -89,10 +89,22 @@ def test_secret_environment_variable_cannot_have_a_default():
         BotManifest.model_validate(data)
 
 
-def test_volume_target_rejects_host_sensitive_paths_and_traversal():
-    for target in ("/", "/var/run/docker.sock", "/etc/config", "/data/../secrets"):
-        with pytest.raises(ValidationError):
-            BotVolume(name="data", target=target)
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/",
+        "/var/run/docker.sock",
+        "/etc/config",
+        "/data/../secrets",
+        "/data/./secrets",
+        "/data//secrets",
+        "/data/",
+        r"/data\\secrets",
+    ],
+)
+def test_volume_target_rejects_host_sensitive_paths_traversal_and_noncanonical_paths(target):
+    with pytest.raises(ValidationError):
+        BotVolume(name="data", target=target)
 
 
 def test_volume_target_accepts_a_normal_container_path():
