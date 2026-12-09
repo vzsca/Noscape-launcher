@@ -12,6 +12,7 @@ from noscape_core import __version__
 from noscape_core.config import Settings
 from noscape_core.state_store import DeploymentStore
 from noscape_core.deployment import (
+    _bot_operation,
     BotAlreadyInstalled,
     BotOperationInProgress,
     BotDeploymentService,
@@ -21,6 +22,7 @@ from noscape_core.deployment import (
     NoRollbackAvailable,
 )
 from noscape_core.docker_runtime import (
+    BOT_ID_LABEL,
     ContainerNotFound,
     ContainerNotManaged,
     DockerOperationFailed,
@@ -75,6 +77,15 @@ def create_app(
             instance = request.app.state.registry_factory()
             request.app.state.registry = instance
         return instance
+
+    def mutate_container(request: Request, container_id: str, action: str):
+        docker_runtime = runtime(request)
+        container = docker_runtime.get_managed(container_id)
+        bot_id = (container.labels or {}).get(BOT_ID_LABEL)
+        if not bot_id:
+            raise ContainerNotManaged(container_id)
+        with _bot_operation(bot_id, request.app.state.state_store_factory()):
+            return getattr(docker_runtime, action)(container_id)
 
     @app.exception_handler(BotOperationInProgress)
     async def bot_operation_in_progress_handler(_request: Request, exc: BotOperationInProgress):
@@ -304,7 +315,7 @@ def create_app(
         tags=["containers"],
     )
     def start_container(container_id: str, request: Request):
-        return runtime(request).start(container_id)
+        return mutate_container(request, container_id, "start")
 
     @app.post(
         "/api/v1/containers/{container_id}/stop",
@@ -312,7 +323,7 @@ def create_app(
         tags=["containers"],
     )
     def stop_container(container_id: str, request: Request):
-        return runtime(request).stop(container_id)
+        return mutate_container(request, container_id, "stop")
 
     @app.post(
         "/api/v1/containers/{container_id}/restart",
@@ -320,7 +331,7 @@ def create_app(
         tags=["containers"],
     )
     def restart_container(container_id: str, request: Request):
-        return runtime(request).restart(container_id)
+        return mutate_container(request, container_id, "restart")
 
     @app.get(
         "/api/v1/containers/{container_id}/logs",
