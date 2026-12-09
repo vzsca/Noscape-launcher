@@ -741,6 +741,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backup_history_lists_verified_snapshots_and_restores_selected_version() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+
+        let first = DeploymentStore::connect(path).await.expect("initialize");
+        first.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-1",
+            container_name: "noscape-sample-bot", version: "1.0.0",
+            image: "ghcr.io/vzsca/sample-bot:1.0.0", image_digest: "sha256:one",
+            volume_names: &[], status: "running", action: "install",
+        }).await.expect("record v1");
+        drop(first);
+
+        let snapshot_one = DeploymentStore::connect(path).await.expect("archive v1");
+        drop(snapshot_one);
+        let second = DeploymentStore::connect(path).await.expect("reopen v1");
+        second.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-2",
+            container_name: "noscape-sample-bot", version: "2.0.0",
+            image: "ghcr.io/vzsca/sample-bot:2.0.0", image_digest: "sha256:two",
+            volume_names: &[], status: "running", action: "update",
+        }).await.expect("record v2");
+        drop(second);
+        let snapshot_two = DeploymentStore::connect(path).await.expect("archive v2");
+        drop(snapshot_two);
+
+        let backups = DeploymentStore::list_backups(path).await.expect("list backups");
+        let oldest = backups.iter()
+            .filter(|backup| backup.name.ends_with(".sqlite3"))
+            .min_by(|left, right| left.name.cmp(&right.name))
+            .expect("at least one archived backup");
+        assert!(oldest.valid);
+        let selected_name = oldest.name.clone();
+
+        DeploymentStore::restore_backup(path, &selected_name)
+            .await.expect("restore selected backup");
+        assert!(Path::new(&format!("{path}.pre-restore")).is_file());
+
+        let restored = DeploymentStore::connect(path).await.expect("open restored database");
+        assert_eq!(
+            restored.get_current("sample-bot").await.expect("read restored")
+                .expect("deployment exists").version,
+            "1.0.0"
+        );
+        let safety_path = format!("{path}.pre-restore");
+        let safety = DeploymentStore::connect(&safety_path).await
+            .expect("open pre-restore safety copy");
+        assert_eq!(
+            safety.get_current("sample-bot").await.expect("read safety copy")
+                .expect("deployment exists").version,
+            "2.0.0"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_path_traversal_and_unknown_backup_names() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+        DeploymentStore::connect(path).await.expect("initialize store");
+
+        assert!(DeploymentStore::restore_backup(path, "../outside.sqlite3")
+            .await.is_err());
+        assert!(DeploymentStore::restore_backup(path, "missing.sqlite3")
+            .await.is_err());
+    }
+
+    #[tokio::test]
     async fn corrupt_database_fails_closed() {
         let directory = tempdir().expect("temporary directory");
         let database = directory.path().join("corrupt.db");
