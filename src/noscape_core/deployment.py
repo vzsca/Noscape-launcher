@@ -46,9 +46,14 @@ def _bot_operation(bot_id: str, state_store: Any | None = None):
         database_path = getattr(state_store, "database_path", None)
         if database_path and database_path != ":memory:":
             lock_dir = Path(f"{database_path}.locks")
-            lock_dir.mkdir(parents=True, exist_ok=True)
             lock_name = hashlib.sha256(bot_id.encode("utf-8")).hexdigest() + ".lock"
-            lock_file = (lock_dir / lock_name).open("a+b")
+            try:
+                lock_dir.mkdir(parents=True, exist_ok=True)
+                lock_file = (lock_dir / lock_name).open("a+b")
+            except OSError as exc:
+                raise DeploymentStateUnavailable(
+                    "Unable to open the persistent bot operation lock"
+                ) from exc
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -73,18 +78,22 @@ def _bot_operation(bot_id: str, state_store: Any | None = None):
                 ) from exc
         yield
     finally:
-        if lock_file is not None:
-            if os.name == "nt":
-                import msvcrt
+        try:
+            if lock_file is not None:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
 
-                lock_file.seek(0)
-                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
 
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            lock_file.close()
-        lock.release()
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                finally:
+                    lock_file.close()
+        finally:
+            lock.release()
 
 
 class BotAlreadyInstalled(RuntimeError):
