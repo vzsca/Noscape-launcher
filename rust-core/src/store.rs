@@ -3,7 +3,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     FromRow, SqlitePool,
 };
-use std::{fs, path::Path, str::FromStr};
+use std::{fs, path::{Path, PathBuf}, str::FromStr};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -117,6 +117,16 @@ impl TryFrom<HistoryRow> for DeploymentHistoryEntry {
 #[derive(Clone)]
 pub struct DeploymentStore {
     pool: SqlitePool,
+    database_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StorageBackup {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+    pub schema_version: i64,
+    pub valid: bool,
 }
 
 pub struct DeploymentWrite<'a> {
@@ -132,6 +142,177 @@ pub struct DeploymentWrite<'a> {
 }
 
 impl DeploymentStore {
+    async fn verify_backup_file(path: &Path) -> Result<i64, StoreError> {
+        let options = SqliteConnectOptions::new().filename(path).read_only(true);
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect_with(options).await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        let integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_one(&pool).await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        if integrity != "ok" {
+            pool.close().await;
+            return Err(StoreError::IntegrityCheckFailed(integrity));
+        }
+        let version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&pool).await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        if version > 1 {
+            pool.close().await;
+            return Err(StoreError::UnsupportedSchemaVersion(version));
+        }
+        let tables = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('deployments', 'deployment_history')"
+        ).fetch_one(&pool).await
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        pool.close().await;
+        if tables != 2 {
+            return Err(StoreError::IntegrityCheckFailed(
+                "backup schema is incomplete".to_owned(),
+            ));
+        }
+        Ok(version)
+    }
+
+    fn backup_paths(database_path: &str) -> (PathBuf, PathBuf) {
+        (
+            PathBuf::from(format!("{database_path}.backup")),
+            PathBuf::from(format!("{database_path}.backups")),
+        )
+    }
+
+    async fn archive_verified_backup(database_path: &str) -> Result<(), StoreError> {
+        let (latest, archive_dir) = Self::backup_paths(database_path);
+        fs::create_dir_all(&archive_dir)
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.6fZ");
+        let archive = archive_dir.join(format!("{stamp}.sqlite3"));
+        fs::copy(&latest, &archive)
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        if let Err(error) = Self::verify_backup_file(&archive).await {
+            let _ = fs::remove_file(&archive);
+            return Err(error);
+        }
+        let mut archives = fs::read_dir(&archive_dir)
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+            .collect::<Vec<_>>();
+        archives.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+        for expired in archives.into_iter().skip(10) {
+            fs::remove_file(expired)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_backups(database_path: &str) -> Result<Vec<StorageBackup>, StoreError> {
+        if database_path == ":memory:" {
+            return Ok(Vec::new());
+        }
+        let (latest, archive_dir) = Self::backup_paths(database_path);
+        let mut paths = Vec::new();
+        if latest.is_file() {
+            paths.push(latest);
+        }
+        if archive_dir.is_dir() {
+            for entry in fs::read_dir(&archive_dir)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?
+            {
+                let path = entry.map_err(|error| StoreError::BackupFailed(error.to_string()))?.path();
+                if path.extension().is_some_and(|ext| ext == "sqlite3") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+        let mut backups = Vec::new();
+        for path in paths {
+            let Ok(schema_version) = Self::verify_backup_file(&path).await else {
+                continue;
+            };
+            let metadata = fs::metadata(&path)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            let modified_at = metadata.modified()
+                .map(|value| chrono::DateTime::<chrono::Utc>::from(value).to_rfc3339())
+                .unwrap_or_default();
+            backups.push(StorageBackup {
+                name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                size_bytes: metadata.len(),
+                modified_at,
+                schema_version,
+                valid: true,
+            });
+        }
+        Ok(backups)
+    }
+
+    pub async fn restore_backup(
+        database_path: &str,
+        backup_name: &str,
+    ) -> Result<(), StoreError> {
+        if database_path == ":memory:" {
+            return Err(StoreError::BackupFailed("in-memory database cannot be restored".to_owned()));
+        }
+        let requested = Path::new(backup_name);
+        if requested.file_name().is_none_or(|name| name != backup_name) {
+            return Err(StoreError::BackupFailed("backup name must be a plain filename".to_owned()));
+        }
+        let (latest, archive_dir) = Self::backup_paths(database_path);
+        let source = if backup_name == latest.file_name().unwrap_or_default().to_string_lossy() {
+            latest
+        } else {
+            archive_dir.join(backup_name)
+        };
+        if !source.is_file() || (source.extension().is_none_or(|ext| ext != "sqlite3")
+            && source != PathBuf::from(format!("{database_path}.backup")))
+        {
+            return Err(StoreError::BackupFailed("requested backup does not exist".to_owned()));
+        }
+        Self::verify_backup_file(&source).await?;
+
+        let database = PathBuf::from(database_path);
+        if let Some(parent) = database.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        let staged = PathBuf::from(format!("{database_path}.restore.tmp"));
+        let safety_copy = PathBuf::from(format!("{database_path}.pre-restore"));
+        let displaced = PathBuf::from(format!("{database_path}.restore.old"));
+        fs::copy(&source, &staged)
+            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        Self::verify_backup_file(&staged).await?;
+        if database.exists() {
+            fs::copy(&database, &safety_copy)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            if displaced.exists() {
+                fs::remove_file(&displaced)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+            fs::rename(&database, &displaced)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        if let Err(error) = fs::rename(&staged, &database) {
+            if displaced.exists() {
+                let _ = fs::rename(&displaced, &database);
+            }
+            return Err(StoreError::BackupFailed(error.to_string()));
+        }
+        if displaced.exists() {
+            fs::remove_file(&displaced)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{database_path}{suffix}"));
+            if sidecar.exists() {
+                fs::remove_file(sidecar)
+                    .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
     async fn verify_and_backup(pool: &SqlitePool, database_path: &str) -> Result<(), StoreError> {
         if database_path == ":memory:" {
             return Ok(());
@@ -205,6 +386,7 @@ impl DeploymentStore {
             fs::remove_file(&previous_backup)
                 .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
         }
+        Self::archive_verified_backup(database_path).await?;
         Ok(())
     }
 
@@ -262,7 +444,7 @@ impl DeploymentStore {
             .execute(&pool)
             .await?;
 
-        Ok(Self { pool })
+        Ok(Self { pool, database_path: database_path.to_owned() })
     }
 
     pub async fn record_deployment(
