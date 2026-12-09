@@ -182,8 +182,29 @@ impl DeploymentStore {
                 "new backup did not pass integrity_check".to_owned(),
             ));
         }
-        fs::rename(&temporary_backup, &backup_path)
-            .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        let previous_backup = format!("{backup_path}.previous");
+        if !Path::new(&backup_path).exists() && Path::new(&previous_backup).exists() {
+            fs::rename(&previous_backup, &backup_path)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        if Path::new(&previous_backup).exists() {
+            fs::remove_file(&previous_backup)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        if Path::new(&backup_path).exists() {
+            fs::rename(&backup_path, &previous_backup)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
+        if let Err(error) = fs::rename(&temporary_backup, &backup_path) {
+            if Path::new(&previous_backup).exists() {
+                let _ = fs::rename(&previous_backup, &backup_path);
+            }
+            return Err(StoreError::BackupFailed(error.to_string()));
+        }
+        if Path::new(&previous_backup).exists() {
+            fs::remove_file(&previous_backup)
+                .map_err(|error| StoreError::BackupFailed(error.to_string()))?;
+        }
         Ok(())
     }
 
