@@ -20,6 +20,7 @@ from pathlib import Path
 
 
 BOT_ID = "noscape-contract-e2e"
+LOCK_BOT_ID = "noscape-lock-contract-e2e"
 RUST_BINARY = os.environ["NOSCAPE_RUST_CORE_BINARY"]
 
 
@@ -199,6 +200,16 @@ def main() -> None:
             "availability_note": "Contract fixture is not installable.",
         }
         (manifests / f"{BOT_ID}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        lock_manifest = manifest | {
+            "bot_id": LOCK_BOT_ID,
+            "name": "Noscape Lock Contract Fixture",
+            "image": f"ghcr.io/vzsca/{LOCK_BOT_ID}:0.1.1",
+            "installable": True,
+            "availability_note": None,
+        }
+        (manifests / f"{LOCK_BOT_ID}.json").write_text(
+            json.dumps(lock_manifest), encoding="utf-8"
+        )
         # Deliberately make filename order differ from bot_id order. Both APIs
         # must preserve the Python registry's filename-based catalogue ordering.
         first_by_filename = manifest | {
@@ -401,7 +412,7 @@ def main() -> None:
             # Hold each implementation's shared per-bot lock from this process.
             # The HTTP handlers must reject the concurrent install identically
             # before reaching manifest validation or Docker operations.
-            lock_name = hashlib.sha256(BOT_ID.encode("utf-8")).hexdigest() + ".lock"
+            lock_name = hashlib.sha256(LOCK_BOT_ID.encode("utf-8")).hexdigest() + ".lock"
             lock_handles = []
             try:
                 for database in (root / "python.db", root / "rust.db"):
@@ -412,15 +423,15 @@ def main() -> None:
                     lock_handles.append(handle)
 
                 py_status, py_body = request(
-                    python_base, f"/api/v1/bots/{BOT_ID}/install",
+                    python_base, f"/api/v1/bots/{LOCK_BOT_ID}/install",
                     "POST", {"environment": {}},
                 )
                 rs_status, rs_body = request(
-                    rust_base, f"/api/v1/bots/{BOT_ID}/install",
+                    rust_base, f"/api/v1/bots/{LOCK_BOT_ID}/install",
                     "POST", {"environment": {}},
                 )
                 expected_body = {
-                    "detail": f"Bot operation already in progress: {BOT_ID}"
+                    "detail": f"Bot operation already in progress: {LOCK_BOT_ID}"
                 }
                 if (
                     py_status != 409 or rs_status != 409
