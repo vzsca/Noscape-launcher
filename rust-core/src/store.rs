@@ -286,6 +286,26 @@ impl DeploymentStore {
         if database.exists() {
             // The caller must stop Core first. A busy/failed checkpoint is fatal:
             // never discard WAL files unless every committed page is in the DB.
+            // Inspect read-only first. A writable SQLite open may alter a corrupt
+            // file before integrity_check rejects it, which would violate fail-closed
+            // restoration semantics.
+            let inspection_pool = SqlitePoolOptions::new().max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new().filename(&database).read_only(true)
+                )
+                .await
+                .map_err(|error| StoreError::IntegrityCheckFailed(error.to_string()))?;
+            let inspection_integrity = sqlx::query_scalar::<_, String>(
+                "PRAGMA integrity_check"
+            ).fetch_one(&inspection_pool).await
+                .map_err(|error| StoreError::IntegrityCheckFailed(error.to_string()))?;
+            inspection_pool.close().await;
+            if inspection_integrity != "ok" {
+                return Err(StoreError::IntegrityCheckFailed(
+                    "active database is corrupt; refusing to replace it".to_owned()
+                ));
+            }
+
             let active_pool = SqlitePoolOptions::new().max_connections(1)
                 .connect_with(SqliteConnectOptions::new().filename(&database))
                 .await
