@@ -755,5 +755,5 @@ def test_startup_reconciliation_fails_closed_when_committed_container_is_missing
     )
     docker = SimpleNamespace(containers=FakeReconcileContainers([]))
 
-    with pytest.raises(DockerOperationFailed, match="ownership|missing|not found"):
+    with pytest.raises(DockerOperationFailed, match="manual recovery"):
         BotDeploymentService(docker, store).reconcile_startup()
