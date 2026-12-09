@@ -930,6 +930,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_refuses_corrupt_active_database_without_modifying_it() {
+        let directory = tempdir().expect("temporary directory");
+        let database = directory.path().join("noscape.db");
+        let path = database.to_str().expect("database path");
+        let store = DeploymentStore::connect(path).await.expect("initialize store");
+        store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot", container_id: "container-1",
+            container_name: "noscape-sample-bot", version: "1.0.0",
+            image: "ghcr.io/vzsca/sample-bot:1.0.0", image_digest: "sha256:one",
+            volume_names: &[], status: "running", action: "install",
+        }).await.expect("record deployment");
+        drop(store);
+
+        let corrupt = b"corrupt-active-database";
+        std::fs::write(&database, corrupt).expect("corrupt active database");
+        let error = DeploymentStore::restore_backup(path, "noscape.db.backup")
+            .await.expect_err("corrupt active database must be rejected");
+        assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)));
+        assert_eq!(std::fs::read(&database).expect("read active database"), corrupt);
+    }
+
+    #[tokio::test]
     async fn restore_rejects_corrupt_backup_without_changing_active_database() {
         let directory = tempdir().expect("temporary directory");
         let database = directory.path().join("noscape.db");
