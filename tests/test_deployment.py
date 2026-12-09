@@ -1,9 +1,13 @@
+from types import SimpleNamespace
+
 import pytest
 
 from noscape_core.deployment import (
     BotAlreadyInstalled,
     BotDeploymentService,
     InvalidBotConfiguration,
+    BotOperationInProgress,
+    _bot_operation,
 )
 from noscape_core.manifest import BotManifest
 
@@ -653,3 +657,20 @@ def test_rollback_rejects_previous_container_metadata_mismatch(tmp_path):
 
     with pytest.raises(DockerOperationFailed, match="does not match"):
         service.rollback("sample-bot")
+
+def test_bot_operation_lock_is_shared_between_service_instances(tmp_path):
+    store = SimpleNamespace(database_path=str(tmp_path / "deployments.sqlite"))
+
+    with _bot_operation("sample-bot", store):
+        with pytest.raises(BotOperationInProgress):
+            with _bot_operation("sample-bot", store):
+                pass
+
+        # A separate bot has an independent lock file.
+        with _bot_operation("another-bot", store):
+            pass
+
+    # The lock is released even when the guarded operation exits.
+    with _bot_operation("sample-bot", store):
+        pass
+
