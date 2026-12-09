@@ -947,7 +947,10 @@ mod tests {
         std::fs::write(&database, corrupt).expect("corrupt active database");
         let error = DeploymentStore::restore_backup(path, "noscape.db.backup")
             .await.expect_err("corrupt active database must be rejected");
-        assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)));
+        assert!(
+            matches!(error, super::StoreError::IntegrityCheckFailed(_)),
+            "unexpected restore error: {error:?}"
+        );
         assert_eq!(std::fs::read(&database).expect("read active database"), corrupt);
     }
 
