@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
@@ -21,6 +22,9 @@ class FakeRuntime:
                 "created": None,
             }
         ]
+
+    def get_managed(self, container_id):
+        return SimpleNamespace(labels={"io.noscape.bot-id": "sample-bot"})
 
     def start(self, container_id):
         return {"id": container_id, "name": "sample-bot", "state": "running", "action": "start"}
@@ -55,7 +59,10 @@ def test_list_containers_returns_managed_containers():
 
 
 def test_container_action_route():
-    client = TestClient(create_app(lambda: FakeRuntime()))
+    client = TestClient(create_app(
+        lambda: FakeRuntime(),
+        state_store_factory=lambda: SimpleNamespace(database_path=":memory:"),
+    ))
 
     response = client.post("/api/v1/containers/abc123/stop")
 
