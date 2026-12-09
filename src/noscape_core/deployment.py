@@ -176,6 +176,20 @@ class BotDeploymentService:
         with _bot_operation(manifest.bot_id, self.state_store):
             return self._update_locked(manifest, supplied_environment)
 
+    def update_configuration(
+        self, manifest: BotManifest, supplied_environment: dict[str, str]
+    ) -> dict[str, str]:
+        """Apply configuration to the latest installed release under its bot lock."""
+        with _bot_operation(manifest.bot_id, self.state_store):
+            store = self._require_store()
+            current = store.get_current(manifest.bot_id)
+            if current is None:
+                raise BotNotInstalled(manifest.bot_id)
+            installed_manifest = manifest.model_copy(
+                update={"version": current["version"], "image": current["image"]}
+            )
+            return self._update_locked(installed_manifest, supplied_environment)
+
     def _update_locked(
         self, manifest: BotManifest, supplied_environment: dict[str, str] | None = None
     ) -> dict[str, str]:
