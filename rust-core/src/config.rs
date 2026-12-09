@@ -17,7 +17,7 @@ fn expand_home_database_path(value: &str, home: Option<&Path>) -> String {
     if value == ":memory:" {
         return value.to_owned();
     }
-    if value == "~" || value.starts_with("~/") || value.starts_with("~\\\\") {
+    if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
         if let Some(home) = home {
             let suffix = Path::new(value).strip_prefix("~").unwrap_or_else(|_| Path::new(""));
             if suffix.as_os_str().is_empty() {
