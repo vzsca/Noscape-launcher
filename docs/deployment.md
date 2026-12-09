@@ -96,3 +96,59 @@ A bot manifest may opt into health gating:
 When configured, the image must contain a Dockerfile `HEALTHCHECK`. The Core waits for Docker's health status to become `healthy` after the container starts. An `unhealthy` result, missing health check, unexpected status, or startup timeout fails the deployment. During an update, the candidate is removed and the previous container is restarted on failure.
 
 This is only as meaningful as the check implemented by the bot image. Bot maintainers should make the check verify actual application readiness (for example, successful initialization and a working Discord connection), not merely that the Python process exists. Rollback currently restores the retained container and verifies it is running; it does not re-run the manifest's health policy.
+
+
+
+## SQLite backup history and offline restore
+
+The Core creates a verified SQLite snapshot before applying its schema initialization on startup.
+The latest snapshot is stored beside the database as \<database\>.backup; up to 10 timestamped
+snapshots are retained in \<database\>.backups/. Each snapshot is checked with SQLite
+integrity_check and checked for a supported schema version before it is listed as valid.
+Runtime secrets and bot volume contents are not part of these snapshots.
+
+List available backups with the Python installation:
+
+\`\`\`bash
+noscape-storage list
+\`\`\`
+
+Or with the Rust Core binary:
+
+\`\`\`bash
+noscape-core storage list
+\`\`\`
+
+### Restore procedure
+
+**Stop every Noscape Core process first.** Do not run restore while Python Core, Rust Core,
+or another process is using the same SQLite database. Bot containers may remain running;
+restoring SQLite does not restore or roll back their Docker volumes.
+
+1. Set NOSCAPE_STATE_DB to the exact database path used by the Core.
+2. Run the list command and choose the exact filename of a verified backup.
+3. Restore that filename using the matching Core implementation:
+
+\`\`\`bash
+noscape-storage restore 20261209T120000123456Z.sqlite3
+\`\`\`
+
+Or:
+
+\`\`\`bash
+noscape-core storage restore 20261209T120000123456Z.sqlite3
+\`\`\`
+
+The restore command validates the source and a staged copy, preserves the current database as
+\<database\>.pre-restore (and preserves WAL/SHM sidecars where present), removes stale WAL
+sidecars before replacement, and then replaces the active database. It rejects path traversal,
+unknown filenames, corrupt backups, incomplete schemas and unsupported future schema versions.
+It never chooses a backup automatically.
+
+4. Restart the Core and inspect /api/v1/health, each bot's deployment endpoint and history.
+5. If startup reconciliation reports that a referenced Docker container is missing or does
+   not match the restored metadata, stop and investigate manually. Do not delete bot volumes
+   or assume that restoring SQLite also restored the bot's application data.
+
+The restore is an offline metadata recovery operation, not a Docker rollback and not a
+volume-level backup. Keep independent backups of bot data volumes if those need recovery too.
