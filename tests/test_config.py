@@ -17,3 +17,16 @@ def test_custom_port(monkeypatch):
     monkeypatch.setenv("NOSCAPE_PORT", "9000")
 
     assert Settings.from_env().port == 9000
+
+
+def test_database_path_expands_home_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NOSCAPE_STATE_DB", "~/noscape/db.sqlite")
+
+    assert Settings.from_env().state_db == str(tmp_path / "noscape/db.sqlite")
+
+
+def test_memory_database_path_is_preserved(monkeypatch):
+    monkeypatch.setenv("NOSCAPE_STATE_DB", ":memory:")
+
+    assert Settings.from_env().state_db == ":memory:"
