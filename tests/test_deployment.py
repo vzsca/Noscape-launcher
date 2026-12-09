@@ -735,7 +735,12 @@ def test_startup_reconciliation_stops_uncommitted_candidate_and_restores_committ
 
     result = BotDeploymentService(docker, store).reconcile_startup()
 
-    assert result == {"bots": 1, "stopped_uncommitted": 1, "restarted_committed": 1, "stopped_unrecorded": 0}
+    assert result == {
+        "bots": 1,
+        "stopped_uncommitted": 1,
+        "restarted_committed": 1,
+        "stopped_unrecorded": 0,
+    }
     assert candidate.attrs["State"]["Status"] == "exited"
     assert committed.attrs["State"]["Status"] == "running"
 
