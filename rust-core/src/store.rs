@@ -260,13 +260,13 @@ impl DeploymentStore {
             return Err(StoreError::BackupFailed("backup name must be a plain filename".to_owned()));
         }
         let (latest, archive_dir) = Self::backup_paths(database_path);
-        let source = if backup_name == latest.file_name().unwrap_or_default().to_string_lossy() {
+        let is_latest = backup_name == latest.file_name().unwrap_or_default().to_string_lossy();
+        let source = if is_latest {
             latest
         } else {
             archive_dir.join(backup_name)
         };
-        if !source.is_file() || (source.extension().is_none_or(|ext| ext != "sqlite3")
-            && source != PathBuf::from(format!("{database_path}.backup")))
+        if !source.is_file() || (!is_latest && source.extension().is_none_or(|ext| ext != "sqlite3"))
         {
             return Err(StoreError::BackupFailed("requested backup does not exist".to_owned()));
         }
