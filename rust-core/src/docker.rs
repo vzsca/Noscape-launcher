@@ -739,9 +739,19 @@ impl DockerRuntime {
                 .is_some_and(|status| status.to_string() != "running");
 
             let current_restore = if current_running {
-                self.client
-                    .start_container(current_id, None::<StartContainerOptions<String>>)
-                    .await
+                async {
+                    self.client
+                        .start_container(current_id, None::<StartContainerOptions<String>>)
+                        .await?;
+                    let restored = self.inspect_managed(current_id).await?;
+                    if !restored.state.as_ref()
+                        .and_then(|state| state.status.as_ref())
+                        .is_some_and(|status| status.to_string() == "running")
+                    {
+                        return Err(DockerRuntimeError::ContainerNotRunning);
+                    }
+                    Ok::<(), DockerRuntimeError>(())
+                }.await
             } else {
                 Ok(())
             };
@@ -1395,6 +1405,8 @@ mod rollback_recovery_tests {
         previous_remains_running: bool,
         previous_stop_attempted: Arc<Mutex<bool>>,
         fail_previous_stop: bool,
+        current_restore_not_running: bool,
+        current_start_attempted: Arc<Mutex<bool>>,
     }
 
     async fn rollback_api(
@@ -1414,7 +1426,7 @@ mod rollback_recovery_tests {
                     "io.noscape.bot-version": "2.0.0",
                     "io.noscape.image-digest": "sha256:new"
                 }},
-                "State": {"Status": "running"}
+                "State": {"Status": if state.current_restore_not_running && *state.current_start_attempted.lock().await { "exited" } else { "running" }}
             }));
         }
 
@@ -1454,6 +1466,7 @@ mod rollback_recovery_tests {
         }
 
         if method == "POST" && path.ends_with("/containers/current/start") {
+            *state.current_start_attempted.lock().await = true;
             if state.fail_current_restore {
                 return rollback_json(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1488,6 +1501,7 @@ mod rollback_recovery_tests {
         fail_current_restore: bool,
         previous_remains_running: bool,
         fail_previous_stop: bool,
+        current_restore_not_running: bool,
     ) -> (Result<(), DockerRuntimeError>, Vec<String>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
@@ -1498,6 +1512,8 @@ mod rollback_recovery_tests {
                 previous_remains_running,
                 previous_stop_attempted: Arc::new(Mutex::new(false)),
                 fail_previous_stop,
+                current_restore_not_running,
+                current_start_attempted: Arc::new(Mutex::new(false)),
             });
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -1535,7 +1551,7 @@ mod rollback_recovery_tests {
 
     #[tokio::test]
     async fn rollback_start_failure_restores_current_deployment() {
-        let (result, calls) = run_rollback_failure_case(false, false, false).await;
+        let (result, calls) = run_rollback_failure_case(false, false, false, false).await;
 
         assert!(matches!(result, Err(DockerRuntimeError::Operation(_))));
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/stop")));
@@ -1546,7 +1562,7 @@ mod rollback_recovery_tests {
 
     #[tokio::test]
     async fn rollback_reports_recovery_failed_when_current_restore_also_fails() {
-        let (result, calls) = run_rollback_failure_case(true, false, false).await;
+        let (result, calls) = run_rollback_failure_case(true, false, false, false).await;
 
         assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/start")));
@@ -1554,8 +1570,17 @@ mod rollback_recovery_tests {
     }
 
     #[tokio::test]
+    async fn rollback_verifies_current_container_after_successful_restore_request() {
+        let (result, calls) = run_rollback_failure_case(false, false, false, true).await;
+
+        assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
+        assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/current/start")));
+        assert!(calls.iter().filter(|call| call.starts_with("GET ") && call.contains("/containers/current/json")).count() >= 2);
+    }
+
+    #[tokio::test]
     async fn rollback_reports_recovery_failed_when_previous_container_keeps_running() {
-        let (result, calls) = run_rollback_failure_case(false, true, true).await;
+        let (result, calls) = run_rollback_failure_case(false, true, true, false).await;
 
         assert!(matches!(result, Err(DockerRuntimeError::RecoveryFailed)));
         assert!(calls.iter().any(|call| call.starts_with("POST ") && call.contains("/containers/previous/stop")));
