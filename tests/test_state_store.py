@@ -86,3 +86,25 @@ def test_tilde_database_path_is_expanded_before_opening(tmp_path, monkeypatch):
     assert store.database_path == str(expected)
     assert expected.is_file()
     assert store.get_current("sample-bot")["version"] == "1.2.3"
+
+
+
+def test_failed_history_insert_rolls_back_current_deployment(tmp_path):
+    store = DeploymentStore(tmp_path / "noscape.db")
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_history_insert
+            BEFORE INSERT ON deployment_history
+            BEGIN
+                SELECT RAISE(ABORT, 'injected history failure');
+            END;
+            """
+        )
+
+    import pytest
+    with pytest.raises(Exception, match="injected history failure"):
+        store.record_deployment(**deployment())
+
+    assert store.get_current("sample-bot") is None
+    assert store.list_history("sample-bot") == []
