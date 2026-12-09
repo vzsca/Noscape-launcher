@@ -373,6 +373,7 @@ impl DeploymentStore {
 #[cfg(test)]
 mod tests {
     use super::{DeploymentStore, DeploymentWrite};
+    use std::path::Path;
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -501,9 +502,10 @@ mod tests {
         let database = directory.path().join("corrupt.db");
         std::fs::write(&database, b"not a sqlite database")
             .expect("write corrupt database");
-        let error = DeploymentStore::connect(database.to_str().expect("database path"))
-            .await
-            .expect_err("corrupt database must be rejected");
+        let error = match DeploymentStore::connect(database.to_str().expect("database path")).await {
+            Err(error) => error,
+            Ok(_) => panic!("corrupt database must be rejected"),
+        };
         assert!(matches!(error, super::StoreError::IntegrityCheckFailed(_)));
     }
 
@@ -519,9 +521,10 @@ mod tests {
             .expect("set future schema version");
         drop(store);
 
-        let error = DeploymentStore::connect(path)
-            .await
-            .expect_err("newer schema must not be modified");
+        let error = match DeploymentStore::connect(path).await {
+            Err(error) => error,
+            Ok(_) => panic!("newer schema must not be modified"),
+        };
         assert!(matches!(
             error,
             super::StoreError::UnsupportedSchemaVersion(99)
