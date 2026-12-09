@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import socket
@@ -392,6 +394,51 @@ def main() -> None:
                         "python_body": py_body,
                         "rust_body": rs_body,
                     })
+
+            if mismatches:
+                raise AssertionError(json.dumps(mismatches, indent=2))
+
+            # Hold each implementation's shared per-bot lock from this process.
+            # The HTTP handlers must reject the concurrent install identically
+            # before reaching manifest validation or Docker operations.
+            lock_name = hashlib.sha256(BOT_ID.encode("utf-8")).hexdigest() + ".lock"
+            lock_handles = []
+            try:
+                for database in (root / "python.db", root / "rust.db"):
+                    lock_dir = Path(f"{database}.locks")
+                    lock_dir.mkdir(parents=True, exist_ok=True)
+                    handle = (lock_dir / lock_name).open("a+b")
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_handles.append(handle)
+
+                py_status, py_body = request(
+                    python_base, f"/api/v1/bots/{BOT_ID}/install",
+                    "POST", {"environment": {}},
+                )
+                rs_status, rs_body = request(
+                    rust_base, f"/api/v1/bots/{BOT_ID}/install",
+                    "POST", {"environment": {}},
+                )
+                expected_body = {
+                    "detail": f"Bot operation already in progress: {BOT_ID}"
+                }
+                if (
+                    py_status != 409 or rs_status != 409
+                    or py_body != expected_body or rs_body != expected_body
+                ):
+                    mismatches.append({
+                        "case": "concurrent bot operation lock",
+                        "expected_status": 409,
+                        "expected_body": expected_body,
+                        "python_status": py_status,
+                        "python_body": py_body,
+                        "rust_status": rs_status,
+                        "rust_body": rs_body,
+                    })
+            finally:
+                for handle in reversed(lock_handles):
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    handle.close()
 
             if mismatches:
                 raise AssertionError(json.dumps(mismatches, indent=2))
