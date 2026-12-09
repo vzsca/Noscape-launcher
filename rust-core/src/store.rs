@@ -329,6 +329,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_history_insert_rolls_back_current_deployment() {
+        let store = DeploymentStore::connect(":memory:")
+            .await
+            .expect("initialize in-memory store");
+        sqlx::query(
+            "CREATE TRIGGER reject_history_insert
+             BEFORE INSERT ON deployment_history
+             BEGIN
+                SELECT RAISE(ABORT, 'injected history failure');
+             END;",
+        )
+        .execute(&store.pool)
+        .await
+        .expect("install failure-injection trigger");
+
+        let result = store.record_deployment(DeploymentWrite {
+            bot_id: "sample-bot",
+            container_id: "container-1",
+            container_name: "noscape-sample-bot",
+            version: "1.2.3",
+            image: "ghcr.io/vzsca/sample-bot:1.2.3",
+            image_digest: "sha256:abc123",
+            volume_names: &[],
+            status: "running",
+            action: "install",
+        }).await;
+
+        assert!(result.is_err());
+        assert!(store.get_current("sample-bot").await
+            .expect("query current state").is_none());
+        assert!(store.list_history("sample-bot", 20).await
+            .expect("query history").is_empty());
+    }
+
+    #[tokio::test]
     async fn missing_deployment_returns_none_and_history_is_empty() {
         let store = DeploymentStore::connect(":memory:")
             .await
