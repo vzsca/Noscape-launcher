@@ -451,6 +451,45 @@ def main() -> None:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                     handle.close()
 
+            # An unavailable release must keep precedence over an active lock,
+            # matching Python Core's preflight validation order.
+            unavailable_lock_name = hashlib.sha256(BOT_ID.encode("utf-8")).hexdigest() + ".lock"
+            unavailable_lock_handles = []
+            try:
+                for database in (root / "python.db", root / "rust.db"):
+                    lock_dir = Path(f"{database}.locks")
+                    lock_dir.mkdir(parents=True, exist_ok=True)
+                    handle = (lock_dir / unavailable_lock_name).open("a+b")
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    unavailable_lock_handles.append(handle)
+
+                py_status, py_body = request(
+                    python_base, f"/api/v1/bots/{BOT_ID}/install",
+                    "POST", {"environment": {}},
+                )
+                rs_status, rs_body = request(
+                    rust_base, f"/api/v1/bots/{BOT_ID}/install",
+                    "POST", {"environment": {}},
+                )
+                expected_body = {"detail": "Contract fixture is not installable."}
+                if (
+                    py_status != 409 or rs_status != 409
+                    or py_body != expected_body or rs_body != expected_body
+                ):
+                    mismatches.append({
+                        "case": "unavailable release validation precedes operation lock",
+                        "expected_status": 409,
+                        "expected_body": expected_body,
+                        "python_status": py_status,
+                        "python_body": py_body,
+                        "rust_status": rs_status,
+                        "rust_body": rs_body,
+                    })
+            finally:
+                for handle in reversed(unavailable_lock_handles):
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    handle.close()
+
             if mismatches:
                 raise AssertionError(json.dumps(mismatches, indent=2))
 
