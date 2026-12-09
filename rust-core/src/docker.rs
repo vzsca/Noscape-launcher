@@ -585,9 +585,55 @@ impl DockerRuntime {
         bot_id: &str,
         previous_was_running: bool,
     ) -> Result<(), DockerRuntimeError> {
-        // Attempt both recovery actions independently. A failed candidate cleanup
-        // must never prevent us from bringing the previous deployment back online.
-        let cleanup_result = self.remove_bot_container(candidate_id, bot_id).await;
+        // Validate ownership before touching the candidate. If removal fails,
+        // try to stop it and inspect its final state before restoring the old bot.
+        // The previous deployment restoration is attempted independently below.
+        let cleanup_result = async {
+            let candidate = match self.inspect_managed(candidate_id).await {
+                Ok(candidate) => candidate,
+                Err(DockerRuntimeError::NotFound(_)) => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            let labels = candidate.config.as_ref().and_then(|config| config.labels.as_ref());
+            if !labels
+                .and_then(|values| values.get(BOT_ID_LABEL))
+                .is_some_and(|value| value == bot_id)
+            {
+                return Err(DockerRuntimeError::NotManaged);
+            }
+
+            match self.remove_bot_container(candidate_id, bot_id).await {
+                Ok(()) | Err(DockerRuntimeError::NotFound(_)) => Ok(()),
+                Err(remove_error) => {
+                    tracing::error!(
+                        error = %remove_error,
+                        bot_id,
+                        "Candidate removal failed; attempting to stop it before restoring previous deployment"
+                    );
+                    // A failed remove may still have left a live candidate. Do not
+                    // risk stopping a foreign container: ownership was checked above.
+                    let _ = self.client
+                        .stop_container(candidate_id, Some(StopContainerOptions { t: 10 }))
+                        .await;
+                    match self.inspect_managed(candidate_id).await {
+                        Err(DockerRuntimeError::NotFound(_)) => Ok(()),
+                        Ok(stopped) => {
+                            let is_running = stopped.state
+                                .and_then(|state| state.status)
+                                .is_some_and(|status| status.to_string() == "running");
+                            if is_running {
+                                Err(DockerRuntimeError::RecoveryFailed)
+                            } else {
+                                // It is safe from double-running, but the orphan
+                                // remains and needs explicit cleanup.
+                                Err(DockerRuntimeError::RecoveryFailed)
+                            }
+                        }
+                        Err(_) => Err(DockerRuntimeError::RecoveryFailed),
+                    }
+                }
+            }
+        }.await;
 
         let previous_result = async {
             let previous = self.inspect_managed(previous_id).await?;
