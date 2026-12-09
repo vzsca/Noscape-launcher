@@ -52,6 +52,13 @@ async fn reconcile_startup(
     lock_dir: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let deployments = store.list_current().await?;
+    if !docker.ping().await {
+        if deployments.is_empty() {
+            tracing::warn!("Docker is unavailable; startup reconciliation deferred because SQLite has no committed deployments");
+            return Ok(());
+        }
+        return Err("Docker is unavailable while persisted deployments require reconciliation".into());
+    }
     let committed_bot_ids: HashSet<String> = deployments.iter()
         .map(|deployment| deployment.bot_id.clone()).collect();
     for deployment in deployments {
