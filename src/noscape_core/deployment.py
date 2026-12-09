@@ -235,7 +235,9 @@ class BotDeploymentService:
             if isinstance(exc, (BotNotInstalled, InvalidBotConfiguration, DockerOperationFailed)):
                 raise
             if isinstance(exc, DockerException):
-                raise DockerOperationFailed("Docker update operation failed; previous version restored") from exc
+                raise DockerOperationFailed(
+                    "Docker update operation failed; previous version restored"
+                ) from exc
             raise DockerOperationFailed("Bot update failed; previous version restored") from exc
 
     def rollback(self, bot_id: str) -> dict[str, str]:
