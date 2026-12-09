@@ -665,6 +665,93 @@ def test_rollback_rejects_previous_container_metadata_mismatch(tmp_path):
     with pytest.raises(DockerOperationFailed, match="does not match"):
         service.rollback("sample-bot")
 
+def test_rollback_does_not_stop_a_previous_container_that_was_already_running(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+
+    # Simulate an unexpected external start before rollback begins.
+    old.status = "running"
+    old.reload()
+
+    with pytest.raises(DockerOperationFailed, match="unexpectedly running"):
+        service.rollback("sample-bot")
+
+    assert old.status == "running"
+    assert candidate.status == "running"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
+def test_rollback_database_failure_restores_and_verifies_current_container(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+    record_deployment = store.record_deployment
+
+    def fail_rollback_record(**kwargs):
+        if kwargs.get("action") == "rollback":
+            raise RuntimeError("simulated SQLite history failure")
+        return record_deployment(**kwargs)
+
+    store.record_deployment = fail_rollback_record
+
+    with pytest.raises(DockerOperationFailed, match="current version restored"):
+        service.rollback("sample-bot")
+
+    assert old.status == "exited"
+    assert candidate.status == "running"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
+def test_rollback_reports_incomplete_recovery_when_current_cannot_restart(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    store = seed_state_store(tmp_path)
+    service = BotDeploymentService(docker, store)
+    service.update(make_manifest(
+        version="1.3.0",
+        image="ghcr.io/vzsca/sample-bot:1.3.0",
+    ))
+    candidate = docker.containers.created
+    candidate.fail_start = True
+    record_deployment = store.record_deployment
+
+    def fail_rollback_record(**kwargs):
+        if kwargs.get("action") == "rollback":
+            raise RuntimeError("simulated SQLite history failure")
+        return record_deployment(**kwargs)
+
+    store.record_deployment = fail_rollback_record
+
+    with pytest.raises(DockerOperationFailed, match="recovery is incomplete"):
+        service.rollback("sample-bot")
+
+    assert old.status == "exited"
+    assert candidate.status == "exited"
+    assert store.get_current("sample-bot")["container_id"] == candidate.id
+
+
 def test_bot_operation_lock_is_shared_between_service_instances(tmp_path):
     store = SimpleNamespace(database_path=str(tmp_path / "deployments.sqlite"))
 
