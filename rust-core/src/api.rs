@@ -435,6 +435,8 @@ async fn update_bot(
     Json(request): Json<UpdateRequest>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     validate_release_version(&request.version)?;
     let manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
@@ -476,6 +478,8 @@ async fn update_bot_configuration(
         ));
     }
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     let mut manifest = load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
@@ -503,6 +507,8 @@ async fn rollback_bot(
     Path(bot_id): Path<String>,
 ) -> Result<Json<BotInstallResponse>, ApiError> {
     let _operation = try_lock_bot(&bot_id).map_err(ApiError::from_deployment)?;
+    let _persistent_operation = try_lock_bot_file(&state.lock_dir, &bot_id)
+        .map_err(ApiError::from_deployment)?;
     load_manifests(&state.manifest_dir)?
         .into_iter()
         .find(|manifest| manifest.bot_id == bot_id)
