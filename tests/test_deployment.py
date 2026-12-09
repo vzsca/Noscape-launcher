@@ -483,6 +483,39 @@ def test_update_restores_old_container_if_new_container_fails_to_start(tmp_path)
     assert store.get_current("sample-bot")["version"] == "1.2.3"
 
 
+def test_update_stops_candidate_when_removal_fails_and_restores_previous(tmp_path):
+    from noscape_core.deployment import BotDeploymentService
+    from noscape_core.docker_runtime import DockerOperationFailed
+
+    old = make_stateful_current()
+    docker = StatefulDocker(old)
+    docker.containers.fail_candidate_start = True
+    store = seed_state_store(tmp_path)
+    target = make_manifest(version="1.3.0", image="ghcr.io/vzsca/sample-bot:1.3.0")
+
+    original_create = docker.containers.create
+
+    def create_candidate(**kwargs):
+        candidate = original_create(**kwargs)
+
+        def fail_remove(force=False):
+            raise RuntimeError("simulated Docker remove failure")
+
+        candidate.remove = fail_remove
+        return candidate
+
+    docker.containers.create = create_candidate
+
+    with pytest.raises(DockerOperationFailed, match="recovery is incomplete"):
+        BotDeploymentService(docker, store).update(target)
+
+    # Candidate removal failed, but the fallback stop was verified before
+    # bringing the previous deployment back online.
+    assert docker.containers.created.status == "exited"
+    assert old.status == "running"
+    assert store.get_current("sample-bot")["version"] == "1.2.3"
+
+
 def test_update_refuses_changed_volume_layout_before_stopping_bot(tmp_path):
     from noscape_core.deployment import BotDeploymentService
     from noscape_core.docker_runtime import DockerOperationFailed
