@@ -104,6 +104,9 @@ class FakeDeploymentService:
         assert environment == {}
         return self._result(manifest.bot_id, manifest.version)
 
+    def update_configuration(self, manifest, environment):
+        return self.update(manifest, environment)
+
     def rollback(self, bot_id):
         return self._result(bot_id, "1.2.3")
 
