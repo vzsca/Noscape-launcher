@@ -453,8 +453,14 @@ def test_configuration_update_reuses_installed_image_and_preserves_unchanged_val
     docker = StatefulDocker(old)
     store = seed_state_store(tmp_path)
 
+    # The catalogue may lag behind the installed release. Configuration
+    # updates must target the persisted image/version, not the catalogue.
+    stale_manifest = make_manifest(
+        version="1.0.0",
+        image="ghcr.io/vzsca/sample-bot:1.0.0",
+    )
     updated = BotDeploymentService(docker, store).update_configuration(
-        make_manifest(), {"LOG_LEVEL": "DEBUG"}
+        stale_manifest, {"LOG_LEVEL": "DEBUG"}
     )
 
     assert updated["version"] == "1.2.3"
