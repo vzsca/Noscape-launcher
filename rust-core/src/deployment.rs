@@ -7,8 +7,12 @@
 use crate::manifest::BotManifest;
 use std::{
     collections::HashMap,
+    fs::{self, File, OpenOptions},
+    path::Path,
     sync::{Arc, Mutex, OnceLock},
 };
+use fs2::FileExt;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -24,6 +28,8 @@ pub enum DeploymentError {
     InvalidEnvironment(String),
     #[error("Another operation is already running for this bot")]
     OperationInProgress,
+    #[error("Persistent bot operation lock is unavailable")]
+    LockUnavailable,
     #[error("Persistent volume definitions changed; automatic update is blocked")]
     VolumeContractChanged,
 }
@@ -39,6 +45,26 @@ pub fn try_lock_bot(bot_id: &str) -> Result<OwnedMutexGuard<()>, DeploymentError
         Arc::clone(locks.entry(bot_id.to_owned()).or_insert_with(|| Arc::new(AsyncMutex::new(()))))
     };
     lock.try_lock_owned().map_err(|_| DeploymentError::OperationInProgress)
+}
+
+/// Acquire the shared per-bot lock file used by Python and Rust Core processes.
+pub fn try_lock_bot_file(lock_dir: &Path, bot_id: &str) -> Result<File, DeploymentError> {
+    fs::create_dir_all(lock_dir).map_err(|_| DeploymentError::LockUnavailable)?;
+    let digest = Sha256::digest(bot_id.as_bytes());
+    let lock_path = lock_dir.join(format!("{digest:x}.lock"));
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|_| DeploymentError::LockUnavailable)?;
+    match file.try_lock_exclusive() {
+        Ok(()) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(DeploymentError::OperationInProgress)
+        }
+        Err(_) => Err(DeploymentError::LockUnavailable),
+    }
 }
 
 /// Validate supplied values against the manifest and return only declared keys.
@@ -237,6 +263,22 @@ mod tests {
             validate_volume_compatibility(&current, &requested),
             Err(DeploymentError::VolumeContractChanged)
         );
+    }
+
+    #[test]
+    fn persistent_bot_locks_are_shared_per_bot_and_released_on_drop() {
+        let directory = tempfile::tempdir().expect("lock directory");
+        let first = try_lock_bot_file(directory.path(), "sample-bot")
+            .expect("first persistent lock");
+        assert!(matches!(
+            try_lock_bot_file(directory.path(), "sample-bot"),
+            Err(DeploymentError::OperationInProgress)
+        ));
+        let other = try_lock_bot_file(directory.path(), "another-bot")
+            .expect("different bot lock");
+        drop(other);
+        drop(first);
+        assert!(try_lock_bot_file(directory.path(), "sample-bot").is_ok());
     }
 
     #[test]
