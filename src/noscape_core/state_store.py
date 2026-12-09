@@ -182,23 +182,28 @@ class DeploymentStore:
             raise ValueError("Unsupported backup file type")
 
         def verify(path: Path) -> int:
-            with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
-                integrity = connection.execute("PRAGMA integrity_check").fetchone()
-                version = connection.execute("PRAGMA user_version").fetchone()[0]
-                if not integrity or integrity[0] != "ok":
-                    raise DatabaseIntegrityError("Selected backup failed integrity_check")
-                if version > 1:
-                    raise UnsupportedDatabaseVersion(
-                        f"Backup schema version {version} is newer than supported version 1"
-                    )
-                tables = {
-                    row[0] for row in connection.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                    )
-                }
-                if not {"deployments", "deployment_history"}.issubset(tables):
-                    raise DatabaseIntegrityError("Selected backup has an incomplete schema")
-                return version
+            try:
+                with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as connection:
+                    integrity = connection.execute("PRAGMA integrity_check").fetchone()
+                    version = connection.execute("PRAGMA user_version").fetchone()[0]
+                    if not integrity or integrity[0] != "ok":
+                        raise DatabaseIntegrityError("Selected backup failed integrity_check")
+                    if version > 1:
+                        raise UnsupportedDatabaseVersion(
+                            f"Backup schema version {version} is newer than supported version 1"
+                        )
+                    tables = {
+                        row[0] for row in connection.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
+                    }
+                    if not {"deployments", "deployment_history"}.issubset(tables):
+                        raise DatabaseIntegrityError("Selected backup has an incomplete schema")
+                    return version
+            except sqlite3.DatabaseError as exc:
+                raise DatabaseIntegrityError(
+                    f"Selected backup is not a readable SQLite database: {path.name}"
+                ) from exc
 
         version = verify(source)
         database.parent.mkdir(parents=True, exist_ok=True)
