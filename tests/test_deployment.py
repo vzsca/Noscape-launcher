@@ -453,7 +453,7 @@ def test_configuration_update_reuses_installed_image_and_preserves_unchanged_val
     docker = StatefulDocker(old)
     store = seed_state_store(tmp_path)
 
-    updated = BotDeploymentService(docker, store).update(
+    updated = BotDeploymentService(docker, store).update_configuration(
         make_manifest(), {"LOG_LEVEL": "DEBUG"}
     )
 
