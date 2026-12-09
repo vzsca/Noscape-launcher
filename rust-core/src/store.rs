@@ -942,6 +942,9 @@ mod tests {
             volume_names: &[], status: "running", action: "install",
         }).await.expect("record deployment");
         drop(store);
+        // Backups are produced when an existing database is reopened.
+        let reopened = DeploymentStore::connect(path).await.expect("create verified backup");
+        drop(reopened);
 
         let corrupt = b"corrupt-active-database";
         std::fs::write(&database, corrupt).expect("corrupt active database");
