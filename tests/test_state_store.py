@@ -25,6 +25,7 @@ def test_record_deployment_persists_current_state_and_history(tmp_path):
 
     assert current["version"] == "1.2.3"
     assert current["volume_names"] == ["noscape-sample-bot-data"]
+    assert store.list_current() == [current]
     assert history[0]["action"] == "install"
     assert history[0]["image_digest"] == "sha256:abc123"
 
