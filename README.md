@@ -1,18 +1,24 @@
 # Noscape Launcher
 
-A self-hostable control plane for managing independent Dockerized services and bots.
+A self-hostable control plane for managing independent bots and services across supported runtimes.
 
 ## Project status
 
-**Early development — Core API and first local browser UI.** The Core provides a loopback-only FastAPI API for manifest discovery, Docker lifecycle management, installation, release discovery, update, rollback and deployment history. A separate local browser UI now covers the first operational workflows.
+**Early development — Core API and first local browser UI.** The current foundation provides a loopback-only FastAPI Core, a separate local browser UI, manifest discovery, Docker lifecycle management, installation, release discovery, updates, rollback and deployment history. A Rust Core implementation is being developed and validated separately; the Python Core/UI remain available during that transition.
 
 ## Architecture
 
-- **Core API:** Python 3.12 and FastAPI.
-- **Runtime:** Docker Engine.
-- **UI:** separate browser frontend served locally by `noscape-ui`; it communicates through a narrow proxy and does not own Docker logic.
-- **Distribution:** versioned container images published to GitHub Container Registry (GHCR).
-- **Persistence:** SQLite deployment metadata and named Docker volumes for bot data.
+Noscape is designed around one Core exposed through three first-party interfaces:
+
+- **Web UI:** the classic graphical control panel for daily administration.
+- **CLI:** a planned terminal interface for local administration, scripts and automation.
+- **HTTP API:** the versioned integration surface under `/api/v1`, used by the Web UI, CLI and external clients.
+
+All interfaces share the same Core services, authorization rules and source of truth. They do not implement separate bot-management logic.
+
+**Qwark** is an optional external client. It will primarily use the authenticated API and may use a constrained CLI bridge for explicitly approved local workflows. Noscape remains fully usable without Qwark.
+
+See [docs/architecture/interfaces.md](docs/architecture/interfaces.md) for the complete interface and integration architecture, and [docs/integration/qwark-control-contract.md](docs/integration/qwark-control-contract.md) for the bot-management contract.
 
 ## Quick start
 
@@ -36,20 +42,22 @@ See [docs/ui.md](docs/ui.md) for UI operation and [docs/deployment.md](docs/depl
 
 ## Development principles
 
-1. The Core must not depend on a graphical interface.
+1. The Core must not depend on a graphical interface or a particular client.
 2. Managed bots remain independent applications and must run without the launcher.
-3. The Core manages containers through the Docker Engine API; it does not execute bot code itself.
-4. Secrets and runtime data must never be baked into container images.
-5. The Docker socket is a privileged interface. The API and UI bind to loopback by default and must not expose Docker control to an untrusted network.
+3. The Core delegates runtime operations to the appropriate adapter; clients never access Docker or process control directly.
+4. Secrets and runtime data must never be baked into container images or exposed through API/CLI output.
+5. The management API and UI bind to loopback by default. Do not expose them to an untrusted network without Core-level authentication and authorization.
 6. Updates must preserve persistent data and use immutable image tags or digests.
+7. Web UI, CLI and API must enforce the same authorization and audit policy.
 
 ## Included bot manifests
 
-The catalogue is stored in `manifests/`. Each JSON file is validated by the Core before it is exposed to the UI. A manifest may set `installable: false` with an `availability_note` while a bot's first container release is pending; the UI displays the status and the API refuses installation until the release is available. Keep manifests synchronized with the corresponding bot repositories. `noscape-bot-3` is currently listed as pending its first GHCR release.
+The catalogue is stored in `manifests/`. Each JSON file is validated by the Core before it is exposed to the UI. A manifest may set `installable: false` with an `availability_note` while a bot's first container release is pending; the UI displays the status and the API refuses installation until the release is available. Keep manifests synchronized with the corresponding bot repositories.
 
 ## Project layout
 
-- `src/noscape_core/`: API, Docker adapter, manifest registry and deployment services.
+- `src/noscape_core/`: API, runtime adapters, manifest registry and deployment services.
 - `src/noscape_ui/`: local static UI server and frontend assets.
 - `manifests/`: trusted bot deployment contracts.
 - `tests/`: Core unit/integration tests and UI server tests.
+- `docs/architecture/interfaces.md`: shared Web UI, CLI, API and Qwark architecture.
