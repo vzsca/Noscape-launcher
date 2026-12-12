@@ -31,3 +31,7 @@ A self-hostable control plane for managing independent Dockerized services and b
 4. Add the content bot and publish versioned images/releases.
 
 See the project documentation as it is added during development.
+
+## Integration documentation
+
+- [Qwark bot-management contract](docs/integration/qwark-control-contract.md) — proposed future integration, API boundaries, legacy `.exe` compatibility, permissions, secrets, statistics and logs.
